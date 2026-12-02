@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller build artifacts & binaries
+build/
+dist/
+*.exe
+*.log
+*.tmp
+
+# Local user data / cookies
+cookies.txt
+*.cookies
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
