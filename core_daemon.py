@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-WZ下载器 (WZDownloader) v1.0.0 —— pywebview (Edge WebView2) 界面 + yt-dlp 下载内核
-功能：链接解析 / 画质选择 / 多任务队列 / 暂停 / 继续 / 取消 / 重试 / 下载记录 / 设置
+WZ下载器无界面守护内核 (wzcore) v2.0.0 —— 0 WebView · yt-dlp & aria2 双引擎本地 REST 服务
+功能：视频/图集解析 · 任意文件直链高速下载 · 磁力链接 (Magnet) / BT种子 · 迅雷专用链解码 · 多任务队列
 """
 import os
 import re
@@ -11,15 +11,18 @@ import json
 import time
 import uuid
 import glob
+import base64
 import shutil
 import socket
 import hashlib
 import zipfile
+import mimetypes
 import zipimport
 import itertools
 import threading
 import subprocess
 import importlib.abc
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -31,8 +34,8 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 APP_NAME = "WZDownloader"
-APP_VERSION = "1.0.0"
-APP_UPDATED = "2026-12-03"
+APP_VERSION = "2.0.0"
+APP_UPDATED = "2026-12-15"
 APP_AUTHOR = "W1zard"
 APP_AUTHOR_URL = "https://github.com/W1zard-7"
 APP_REPO_URL = "https://github.com/W1zard-7/WZDownloader"
@@ -46,6 +49,8 @@ HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
 TASKS_FILE = os.path.join(DATA_DIR, "tasks.json")
 EXT_DIR = os.path.join(DATA_DIR, "browser-extension")
 YTDLP_OVERRIDE = os.path.join(DATA_DIR, "yt_dlp_core.whl")
+TRACKERS_FILE = os.path.join(DATA_DIR, "bt_trackers.txt")
+DHT_FILE = os.path.join(DATA_DIR, "dht.dat")
 LOCAL_PORT = 17890
 
 
@@ -104,10 +109,11 @@ if os.path.isfile(YTDLP_OVERRIDE):
 else:
     import yt_dlp
 
-import webview
 import imageio_ffmpeg
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+_BUNDLED_ARIA2 = os.path.join(BASE_DIR, "bin", "aria2c.exe")
+ARIA2C = _BUNDLED_ARIA2 if os.path.isfile(_BUNDLED_ARIA2) else (shutil.which("aria2c") or _BUNDLED_ARIA2)
 
 DEFAULT_SETTINGS = {
     "save_dir": os.path.join(os.path.expanduser("~"), "Downloads"),
@@ -126,8 +132,64 @@ DEFAULT_SETTINGS = {
     "clipboard_monitor": False,
     "close_to_tray": False,
     "notify_on_complete": True,
+    "bt_stop_seeding": True,   # BT / 磁力任务下载完成后自动停止做种，避免后台占用上传带宽
+    "theme_mode": "dark",      # dark / light / system (Material 3 Expressive 主题模式，桌面与插件双向同步)
+    "seed_color": "indigo",    # indigo / blue / emerald / amber / rose (Material 3 动态种子色)
     "win_bounds": None,        # {"x": int, "y": int, "w": int, "h": int, "maximized": bool}
 }
+DEFAULT_BT_TRACKERS = (
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker1.bt.moack.co.kr:80/announce",
+    "udp://tracker.theoks.net:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce",
+    "udp://p4p.arenabg.com:1337/announce",
+    "udp://movies.zsw.ca:6969/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+    "http://tracker.openbittorrent.com:80/announce",
+    "https://tracker.gbitt.info:443/announce",
+    "https://tracker.tamersunion.org:443/announce",
+    "https://tracker.loligirl.cn:443/announce",
+)
+STATIC_DIRECT_EXTS = {
+    # 3D 模型 / CAD / 设计资产
+    ".glb", ".gltf", ".obj", ".stl", ".fbx", ".blend", ".dae", ".3ds", ".ply",
+    ".step", ".stp", ".iges", ".igs", ".usd", ".usdz", ".hdr", ".exr",
+    ".psd", ".ai", ".eps", ".fig", ".sketch", ".cdr",
+    # 矢量图 / 图片原文件
+    ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico",
+    ".tif", ".tiff", ".avif", ".heic", ".raw", ".dng",
+    # 压缩包 / 镜像 / 开发包
+    ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".lz4",
+    ".iso", ".img", ".dmg", ".vhd", ".vhdx", ".vmdk", ".cab",
+    ".whl", ".nupkg", ".jar", ".war", ".vsix", ".crx", ".xpi",
+    # 安装包 / 可执行程序
+    ".exe", ".msi", ".msix", ".appx", ".appxbundle", ".apk", ".apks", ".xapk",
+    ".aab", ".ipa", ".deb", ".rpm", ".pkg", ".appimage", ".dll",
+    # 文档 / 字体 / 数据与权重文件
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf",
+    ".epub", ".mobi", ".azw3", ".csv", ".tsv", ".parquet",
+    ".ttf", ".otf", ".ttc", ".woff", ".woff2",
+    ".db", ".sqlite", ".sqlite3", ".sql", ".bak",
+    ".onnx", ".safetensors", ".pt", ".pth", ".ckpt", ".gguf", ".bin", ".dat", ".pak",
+    # 独立单文件音视频直链
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".wmv", ".m4v",
+    ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma",
+}
+KNOWN_MEDIA_HOSTS = (
+    "douyin.com", "iesdouyin.com", "bilibili.com", "b23.tv", "bili2233.cn",
+    "youtube.com", "youtu.be", "x.com", "twitter.com", "instagram.com",
+    "tiktok.com", "xiaohongshu.com", "xhslink.com", "kuaishou.com",
+    "weibo.com", "weibo.cn", "vimeo.com", "twitch.tv", "dailymotion.com",
+    "nicovideo.jp", "soundcloud.com", "youku.com", "iqiyi.com", "qq.com",
+    "acfun.cn", "ixigua.com", "huya.com", "douyu.com",
+)
+WEBPAGE_EXTS = {".html", ".htm", ".shtml", ".xhtml", ".php", ".asp", ".aspx", ".jsp", ".do", ".action"}
 FILENAME_TEMPLATES = {
     "title": "%(title).120B",
     "uploader_title": "%(uploader,channel|未知作者).40B - %(title).100B",
@@ -245,7 +307,7 @@ def proxy_alive(proxy, timeout=1.5):
 
 def is_domestic(url):
     host = (urlparse(url).hostname or "").lower()
-    return any(host == h or host.endswith("." + h) for h in DOMESTIC_HOSTS)
+    return host.endswith(".cn") or any(host == h or host.endswith("." + h) for h in DOMESTIC_HOSTS)
 
 
 def is_proxy_error(err):
@@ -258,11 +320,162 @@ def clean_error(err):
     return s.replace("ERROR: ", "").strip()[:500]
 
 
+def _b64_decode_text(b64_str):
+    raw = re.sub(r"\s+", "", b64_str or "")
+    pad = (-len(raw)) % 4
+    if pad:
+        raw += "=" * pad
+    data = base64.b64decode(raw)
+    for enc in ("utf-8", "gb18030", "latin-1"):
+        try:
+            return data.decode(enc)
+        except Exception:
+            continue
+    return data.decode("utf-8", "ignore")
+
+
+def decode_special_link(url):
+    """自动解码迅雷 thunder://、快车 flashget://、旋风 qqdl:// 专用加密链接"""
+    u = (url or "").strip().strip('"').strip("'")
+    for _ in range(3):
+        low = u.lower()
+        if low.startswith("thunder://"):
+            body = u[10:].rstrip("/")
+            try:
+                dec = _b64_decode_text(body).strip()
+                if dec.startswith("AA") and dec.endswith("ZZ"):
+                    dec = dec[2:-2]
+                elif dec.startswith("AA"):
+                    dec = dec[2:]
+                u = dec.strip()
+                continue
+            except Exception:
+                break
+        elif low.startswith("flashget://"):
+            body = u[11:].split("&", 1)[0].rstrip("/")
+            try:
+                dec = _b64_decode_text(body).strip()
+                if dec.upper().startswith("[FLASHGET]"):
+                    dec = dec[10:]
+                if dec.upper().endswith("[FLASHGET]"):
+                    dec = dec[:-10]
+                u = dec.strip()
+                continue
+            except Exception:
+                break
+        elif low.startswith("qqdl://"):
+            body = u[7:].rstrip("/")
+            try:
+                u = _b64_decode_text(body).strip()
+                continue
+            except Exception:
+                break
+        break
+    return u
+
+
 def extract_url_from_text(text):
-    """支持直接粘贴『7.43 复制打开抖音... https://v.douyin.com/xxx/ ...』整段分享文案"""
+    """从粘贴文本中提取 http(s)/ftp(s)/magnet/thunder/flashget/qqdl 链接或本地 .torrent 路径，并自动解码专用链"""
     s = (text or "").strip()
-    m = re.search(r"https?://[^\s\u4e00-\u9fff\"'<>]+", s)
-    return m.group(0).rstrip("，。！？、,.;!)）】") if m else s
+    if not s:
+        return ""
+    unquoted = s.strip('"').strip("'")
+    if unquoted.lower().endswith(".torrent") and os.path.isfile(unquoted):
+        return os.path.abspath(unquoted)
+    m = re.search(
+        r"(?:magnet:\?xt=urn:[^\s\"'<>，。！？、）】\]]+"
+        r"|(?:thunder|flashget|qqdl)://[A-Za-z0-9+/=%&_=-]+/?"
+        r"|(?:https?|ftps?)://[^\s\u4e00-\u9fff\"'<>]+)",
+        s,
+        re.I,
+    )
+    extracted = m.group(0).rstrip("，。！？、,.;!)）】") if m else unquoted
+    return decode_special_link(extracted)
+
+
+def _sanitize_filename(name, fallback="download_file"):
+    s = html.unescape(str(name or "")).strip()
+    s = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|\r\n]+', "_", s)
+    s = re.sub(r"\s+", " ", s).strip(" ._")
+    if not s:
+        return fallback
+    root, ext = os.path.splitext(s)
+    if root.upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+        root = "_" + root
+    if len(root) > 140:
+        root = root[:140].rstrip(" ._")
+    return (root or fallback) + ext[:20]
+
+
+def _filename_from_headers_or_url(headers, url):
+    """优先从 Content-Disposition 提取服务器原始文件名，回退从 URL 路径提取纯净文件名（剥离 ?query 参数）"""
+    cd = ""
+    if headers:
+        cd = headers.get("Content-Disposition") or headers.get("content-disposition") or ""
+    if cd:
+        m_star = re.search(r"filename\*\s*=\s*(?:UTF-8|utf-8)?'[^']*'([^;\r\n]+)", cd)
+        if m_star:
+            fn = urllib.parse.unquote(m_star.group(1).strip().strip('"'))
+            if fn:
+                return _sanitize_filename(os.path.basename(fn))
+        m_plain = re.search(r'filename\s*=\s*"([^"]+)"', cd, re.I) or re.search(r"filename\s*=\s*([^;\s]+)", cd, re.I)
+        if m_plain:
+            raw = m_plain.group(1).strip().strip('"').strip("'")
+            try:
+                raw = raw.encode("latin-1").decode("utf-8")
+            except Exception:
+                pass
+            fn = urllib.parse.unquote(raw)
+            if fn:
+                return _sanitize_filename(os.path.basename(fn))
+    p = urllib.parse.urlsplit(url or "")
+    base = os.path.basename(urllib.parse.unquote(p.path or "").rstrip("/"))
+    if base:
+        return _sanitize_filename(base)
+    ctype = ((headers.get("Content-Type") if headers else "") or "").split(";", 1)[0].strip().lower()
+    ext_map = {
+        "model/gltf-binary": ".glb",
+        "model/gltf+json": ".gltf",
+        "image/svg+xml": ".svg",
+        "application/zip": ".zip",
+        "application/x-7z-compressed": ".7z",
+        "application/vnd.rar": ".rar",
+        "application/x-rar-compressed": ".rar",
+        "application/pdf": ".pdf",
+        "application/x-bittorrent": ".torrent",
+        "application/vnd.android.package-archive": ".apk",
+        "application/x-msdownload": ".exe",
+    }
+    ext = ext_map.get(ctype) or mimetypes.guess_extension(ctype) or ""
+    if ext in (".htm", ".html", ".jpe"):
+        ext = ".jpg" if ext == ".jpe" else ""
+    host_tag = (p.hostname or "file").replace(".", "_")
+    return _sanitize_filename(f"{host_tag}_{int(time.time())}{ext}")
+
+
+def _extract_clip_candidate(text):
+    """检测剪贴板中的视频网页链接、磁力链接、迅雷专用链或直链文件"""
+    s = (text or "").strip()
+    if not s or len(s) > 4096:
+        return None
+    m_mag = re.search(r"magnet:\?xt=urn:btih:[A-Za-z0-9]{20,}[^\s<>\"'，。！？、）】\]]*", s, re.I)
+    if m_mag:
+        return {"url": m_mag.group(0), "direct": True}
+    m_sp = re.search(r"(?:thunder|flashget|qqdl)://[A-Za-z0-9+/=%&_=-]{12,}/?", s, re.I)
+    if m_sp:
+        dec = decode_special_link(m_sp.group(0))
+        if re.match(r"^(?:magnet:\?|https?://|ftps?://)", dec, re.I):
+            return {"url": dec, "direct": True}
+    m_vid = CLIP_URL_RE.search(s)
+    if m_vid:
+        return {"url": m_vid.group(0).rstrip(".,;:!?)"), "direct": False}
+    m_http = re.search(r"(?:https?|ftps?)://[^\s<>\"'，。！？、）】\]]+", s, re.I)
+    if m_http:
+        u = m_http.group(0).rstrip(".,;:!?)")
+        ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlsplit(u).path or ""))[1].lower()
+        if ext in STATIC_DIRECT_EXTS or ext == ".torrent":
+            return {"url": u, "direct": True}
+    return None
 
 
 def is_douyin_url(url):
@@ -354,6 +567,232 @@ class TaskAborted(Exception):
     pass
 
 
+class Aria2Engine:
+    """内置 aria2c 本地 JSON-RPC 守护引擎：负责多线程文件直链下载、Magnet 磁力链与 .torrent BT 下载"""
+    def __init__(self, mgr):
+        self._mgr = mgr
+        self._lock = threading.Lock()
+        self._proc = None
+        self._port = None
+        self._secret = uuid.uuid4().hex
+        self._direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._version_cache = ""
+
+    def get_version(self):
+        if self._version_cache:
+            return self._version_cache
+        if not os.path.isfile(ARIA2C):
+            return "未内置"
+        try:
+            r = subprocess.run(
+                [ARIA2C, "--version"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=4,
+                creationflags=0x08000000 if os.name == "nt" else 0,
+            )
+            first = (r.stdout.decode("utf-8", "ignore").splitlines() or [""])[0]
+            m = re.search(r"aria2 version\s+([\d.]+)", first, re.I)
+            self._version_cache = m.group(1) if m else "1.37.0"
+        except Exception:
+            self._version_cache = "1.37.0"
+        return self._version_cache
+
+    def load_trackers(self):
+        seen = []
+        if os.path.isfile(TRACKERS_FILE):
+            try:
+                with open(TRACKERS_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        t = line.strip()
+                        if t and re.match(r"^(?:udp|https?)://", t, re.I) and t not in seen:
+                            seen.append(t)
+            except Exception:
+                pass
+        for t in DEFAULT_BT_TRACKERS:
+            if t not in seen:
+                seen.append(t)
+        return seen
+
+    def _pick_free_port(self):
+        for p in range(17891, 17930):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                try:
+                    s.bind(("127.0.0.1", p))
+                    return p
+                except OSError:
+                    continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def ensure_started(self):
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None and self._port:
+                return
+            if not os.path.isfile(ARIA2C):
+                raise RuntimeError("未找到内置 aria2c 下载引擎 (bin/aria2c.exe)")
+            self._port = self._pick_free_port()
+            stop_seed = bool(self._mgr.settings.get("bt_stop_seeding", True))
+            trackers_csv = ",".join(self.load_trackers()[:60])
+            cmd = [
+                ARIA2C,
+                "--enable-rpc=true",
+                "--rpc-listen-all=false",
+                f"--rpc-listen-port={self._port}",
+                f"--rpc-secret={self._secret}",
+                f"--stop-with-process={os.getpid()}",
+                "--disable-ipv6=true",
+                "--continue=true",
+                "--max-connection-per-server=16",
+                "--split=16",
+                "--min-split-size=1M",
+                "--max-concurrent-downloads=20",
+                "--file-allocation=none",
+                "--auto-file-renaming=false",
+                "--allow-overwrite=true",
+                "--connect-timeout=15",
+                "--timeout=25",
+                "--max-tries=5",
+                "--retry-wait=2",
+                "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "--enable-dht=true",
+                "--enable-dht6=false",
+                f"--dht-file-path={DHT_FILE}",
+                "--bt-enable-lpd=true",
+                "--enable-peer-exchange=true",
+                "--bt-save-metadata=false",
+                "--follow-torrent=mem",
+                f"--seed-time={'0' if stop_seed else '30'}",
+                f"--seed-ratio={'0.0' if stop_seed else '1.0'}",
+                "--quiet=true",
+            ]
+            if trackers_csv:
+                cmd.append(f"--bt-tracker={trackers_csv}")
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=0x08000000 if os.name == "nt" else 0,
+            )
+            deadline = time.time() + 5.0
+            last_err = None
+            while time.time() < deadline:
+                if self._proc.poll() is not None:
+                    raise RuntimeError(f"aria2c 启动异常退出 (code={self._proc.returncode})")
+                try:
+                    v = self._rpc_unlocked("aria2.getVersion")
+                    if isinstance(v, dict) and v.get("version"):
+                        self._version_cache = str(v["version"])
+                    return
+                except Exception as e:
+                    last_err = e
+                    time.sleep(0.15)
+            raise RuntimeError(f"aria2c 本地 RPC 服务未就绪：{last_err}")
+
+    def _rpc_unlocked(self, method, params=None):
+        body = json.dumps({
+            "jsonrpc": "2.0",
+            "id": "wz",
+            "method": method,
+            "params": [f"token:{self._secret}", *(params or [])],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self._port}/jsonrpc",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            raw = self._direct_opener.open(req, timeout=6).read().decode("utf-8")
+        except urllib.error.HTTPError as he:
+            err_body = he.read().decode("utf-8", "ignore")
+            try:
+                err_obj = json.loads(err_body).get("error") or {}
+                raise RuntimeError(err_obj.get("message") or f"aria2 RPC HTTP {he.code}")
+            except RuntimeError:
+                raise
+            except Exception:
+                raise RuntimeError(f"aria2 RPC HTTP {he.code}")
+        resp = json.loads(raw)
+        if "error" in resp:
+            raise RuntimeError((resp["error"] or {}).get("message") or str(resp["error"]))
+        return resp.get("result")
+
+    def rpc(self, method, params=None):
+        self.ensure_started()
+        return self._rpc_unlocked(method, params)
+
+    def sync_seeding_policy(self):
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or not self._port:
+                return
+        stop_seed = bool(self._mgr.settings.get("bt_stop_seeding", True))
+        try:
+            self._rpc_unlocked("aria2.changeGlobalOption", [{
+                "seed-time": "0" if stop_seed else "30",
+                "seed-ratio": "0.0" if stop_seed else "1.0",
+            }])
+        except Exception:
+            pass
+
+    def update_trackers(self):
+        sources = (
+            "https://cf.trackerslist.com/best.txt",
+            "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
+            "https://ngosang.github.io/trackerslist/trackers_best.txt",
+        )
+        proxy = self._mgr.pick_proxy(sources[1])
+        openers = []
+        if proxy:
+            openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
+        openers.append(self._direct_opener)
+        fetched = []
+        last_err = None
+        for src in sources:
+            for op in openers:
+                try:
+                    req = urllib.request.Request(src, headers={"User-Agent": f"WZDownloader/{APP_VERSION}"})
+                    txt = op.open(req, timeout=10).read().decode("utf-8", "ignore")
+                    lines = [x.strip() for x in txt.splitlines() if re.match(r"^(?:udp|https?)://", x.strip(), re.I)]
+                    if len(lines) >= 5:
+                        fetched = lines
+                        break
+                except Exception as e:
+                    last_err = e
+            if fetched:
+                break
+        if not fetched:
+            return {"ok": False, "error": f"拉取公共 Tracker 列表失败：{clean_error(last_err)}"}
+        merged = []
+        for t in (*fetched, *DEFAULT_BT_TRACKERS):
+            if t not in merged:
+                merged.append(t)
+        with open(TRACKERS_FILE, "w", encoding="utf-8") as f:
+            f.write("\n".join(merged) + "\n")
+        with self._lock:
+            running = self._proc is not None and self._proc.poll() is None and self._port
+        if running:
+            try:
+                self._rpc_unlocked("aria2.changeGlobalOption", [{"bt-tracker": ",".join(merged[:80])}])
+            except Exception:
+                pass
+        return {"ok": True, "count": len(merged), "msg": f"已更新并激活 {len(merged)} 条公共 BT Tracker 加速节点！"}
+
+    def shutdown(self):
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                self._rpc_unlocked("aria2.forceShutdown")
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
 # ---------------- 核心 ----------------
 class Manager:
     def __init__(self):
@@ -369,8 +808,13 @@ class Manager:
         self.pending_parse_url = ""
         self._last_clip_text = ""
         self._clip_armed = False
-        self._notify_cb = None
+        self.focus_seq = 0
+        self.notifications = []
+        self._notify_cb = self._push_notification
         self._last_notify_ts = 0.0
+        self._dy_proc = None
+        self._dy_port = None
+        self.aria2 = Aria2Engine(self)
         for t in load_json(TASKS_FILE, []):
             # 上次未完成的任务恢复为暂停
             if t.get("status") in ("queued", "downloading", "processing", "paused"):
@@ -399,11 +843,18 @@ class Manager:
             if not txt or txt == self._last_clip_text:
                 continue
             self._last_clip_text = txt
-            m = CLIP_URL_RE.search(txt)
-            if m:
-                url = m.group(0).rstrip(".,;:!?)")
+            cand = _extract_clip_candidate(txt)
+            if cand:
                 with self.lock:
-                    self.pending_clip = {"url": url, "ts": time.time()}
+                    self.pending_clip = {"url": cand["url"], "direct": cand["direct"], "ts": time.time()}
+
+    def _push_notification(self, title, body):
+        with self.lock:
+            self.notifications.append({"title": str(title), "body": str(body), "ts": time.time()})
+
+    def request_focus(self):
+        with self.lock:
+            self.focus_seq += 1
 
     def dismiss_clip(self):
         with self.lock:
@@ -426,7 +877,7 @@ class Manager:
     def _save_tasks(self):
         keep = ("id", "url", "title", "thumbnail", "uploader", "label", "choice", "out_dir",
                 "status", "progress", "downloaded", "total", "error", "files", "created_at",
-                "direct_urls", "dash_video_url", "dash_audio_url")
+                "direct_urls", "dash_video_url", "dash_audio_url", "aria2_out", "bt_root_dir")
         save_json(TASKS_FILE, [{k: t.get(k) for k in keep} for t in self.tasks])
 
     def _save_history(self):
@@ -488,75 +939,239 @@ class Manager:
                     return action(ydl)
             raise
 
-    # ---- 抖音专用解析与下载 (WebView2 内核过风控) ----
-    def _ensure_dy_window(self):
-        if self._dy_win is not None:
-            return self._dy_win
-        w = webview.create_window("dy-helper", html="<html><body></body></html>",
-                                  width=400, height=300, hidden=True)
-        w.events.loaded.wait(10)
-        from System import Func, Object
-        wv = w.native.webview
-        hook_js = """
-        window.__dy_detail = null;
-        (function() {
-            function quiet() {
-                document.querySelectorAll('video,audio').forEach(function(m) {
-                    try { m.muted = true; m.pause(); } catch(e) {}
-                });
-            }
-            setInterval(quiet, 200);
-            var origOpen = XMLHttpRequest.prototype.open;
-            var origSend = XMLHttpRequest.prototype.send;
-            XMLHttpRequest.prototype.open = function(m, u) {
-                this.__url = u;
-                return origOpen.apply(this, arguments);
-            };
-            XMLHttpRequest.prototype.send = function() {
-                this.addEventListener('load', function() {
-                    if (this.__url && this.__url.indexOf('/aweme/v1/web/aweme/detail') !== -1) {
-                        try { window.__dy_detail = JSON.parse(this.responseText); } catch(e) {}
-                    }
-                });
-                return origSend.apply(this, arguments);
-            };
-            var origFetch = window.fetch;
-            window.fetch = function(input, init) {
-                var u = typeof input === 'string' ? input : (input && input.url) || '';
-                return origFetch.apply(this, arguments).then(function(resp) {
-                    if (u.indexOf('/aweme/v1/web/aweme/detail') !== -1) {
-                        resp.clone().json().then(function(d) { window.__dy_detail = d; }).catch(function(){});
-                    }
-                    return resp;
-                });
-            };
-        })();
-        """
-        wv.Invoke(Func[Object](lambda: wv.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(hook_js)))
-        self._dy_win = w
-        return w
+    # ---- 抖音专用解析与下载 (零 WebView：移动端 SSR + 纯后台 Headless Chromium CDP 双通道) ----
+    def _ws_cdp_call(self, ws_url, commands, wait_expr=None, timeout=12.0):
+        """使用标准库 socket 实现极简 RFC6455 WebSocket 客户端调用本地 Headless 浏览器 CDP"""
+        u = urllib.parse.urlsplit(ws_url)
+        host, port = u.hostname or "127.0.0.1", u.port or 80
+        path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        sock = socket.create_connection((host, port), timeout=5.0)
+        sock.settimeout(2.0)
+        try:
+            key = base64.b64encode(os.urandom(16)).decode("ascii")
+            hs = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            sock.sendall(hs.encode("ascii"))
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise RuntimeError("CDP WebSocket 握手失败")
+                buf += chunk
+            rem = buf.split(b"\r\n\r\n", 1)[1]
 
-    def _fetch_douyin_detail(self, aweme_id):
-        with self.dy_lock:
-            w = self._ensure_dy_window()
-            w.load_url(f"https://www.douyin.com/video/{aweme_id}")
-            detail = None
-            for _ in range(30):
-                time.sleep(0.4)
-                try:
-                    d = w.evaluate_js("window.__dy_detail")
-                    if d and isinstance(d, dict) and d.get("aweme_detail"):
-                        detail = d["aweme_detail"]
+            def ws_send(obj):
+                payload = json.dumps(obj).encode("utf-8")
+                mask = os.urandom(4)
+                hdr = bytearray([0x81])
+                ln = len(payload)
+                if ln < 126:
+                    hdr.append(0x80 | ln)
+                elif ln < 65536:
+                    hdr.append(0x80 | 126)
+                    hdr.extend(ln.to_bytes(2, "big"))
+                else:
+                    hdr.append(0x80 | 127)
+                    hdr.extend(ln.to_bytes(8, "big"))
+                hdr.extend(mask)
+                masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+                sock.sendall(bytes(hdr) + masked)
+
+            def ws_recv_frame():
+                nonlocal rem
+                def read_exact(n):
+                    nonlocal rem
+                    while len(rem) < n:
+                        c = sock.recv(16384)
+                        if not c:
+                            raise EOFError()
+                        rem += c
+                    out, rem = rem[:n], rem[n:]
+                    return out
+                b0, b1 = read_exact(2)
+                opcode = b0 & 0x0F
+                masked = bool(b1 & 0x80)
+                ln = b1 & 0x7F
+                if ln == 126:
+                    ln = int.from_bytes(read_exact(2), "big")
+                elif ln == 127:
+                    ln = int.from_bytes(read_exact(8), "big")
+                mkey = read_exact(4) if masked else b""
+                data = read_exact(ln)
+                if masked:
+                    data = bytes(b ^ mkey[i & 3] for i, b in enumerate(data))
+                if opcode == 0x9:
+                    sock.sendall(bytes([0x8A, 0x80]) + os.urandom(4))
+                    return None
+                if opcode == 0x8:
+                    raise EOFError()
+                return data.decode("utf-8", "ignore")
+
+            msg_id = 1
+            for method, params in commands:
+                ws_send({"id": msg_id, "method": method, "params": params or {}})
+                msg_id += 1
+
+            if not wait_expr:
+                return None
+
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                eval_id = msg_id
+                msg_id += 1
+                ws_send({
+                    "id": eval_id,
+                    "method": "Runtime.evaluate",
+                    "params": {"expression": wait_expr, "returnByValue": True},
+                })
+                t_step = time.time() + 0.6
+                while time.time() < t_step:
+                    try:
+                        txt = ws_recv_frame()
+                        if not txt:
+                            continue
+                        obj = json.loads(txt)
+                        if obj.get("id") == eval_id:
+                            val = (((obj.get("result") or {}).get("result") or {}).get("value"))
+                            if val:
+                                return val
+                            break
+                    except socket.timeout:
                         break
-                except Exception:
-                    pass
+                time.sleep(0.35)
+            return None
+        finally:
             try:
-                w.load_url("about:blank")
+                sock.close()
             except Exception:
                 pass
-            if not detail:
+
+    def _ensure_dy_headless(self):
+        if self._dy_proc is not None and self._dy_proc.poll() is None and self._dy_port:
+            return self._dy_port
+        _, bexe = find_browser_exe()
+        if not bexe:
+            raise RuntimeError("未检测到本机 Edge 或 Chrome 浏览器，无法执行抖音免登录签名解析")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        prof = os.path.join(DATA_DIR, "dy-headless-cdp")
+        os.makedirs(prof, exist_ok=True)
+        cmd = [
+            bexe,
+            "--headless=new",
+            "--disable-gpu",
+            "--mute-audio",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            f"--user-data-dir={prof}",
+            f"--remote-debugging-port={port}",
+            "about:blank",
+        ]
+        self._dy_proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+        self._dy_port = port
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for _ in range(25):
+            time.sleep(0.2)
+            try:
+                raw = op.open(f"http://127.0.0.1:{port}/json/list", timeout=1.5).read().decode("utf-8")
+                pages = json.loads(raw)
+                if pages:
+                    return port
+            except Exception:
+                pass
+        raise RuntimeError("启动无界面抖音签名服务超时")
+
+    def shutdown_dy_headless(self):
+        p, self._dy_proc = self._dy_proc, None
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+    def _fetch_douyin_detail(self, aweme_id):
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        m_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+        for kind_path in ("video", "note"):
+            try:
+                req = urllib.request.Request(f"https://www.iesdouyin.com/share/{kind_path}/{aweme_id}/", headers={"User-Agent": m_ua})
+                html_txt = op.open(req, timeout=7).read().decode("utf-8", "ignore")
+                m = re.search(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", html_txt, re.S)
+                if m:
+                    rdata = json.loads(m.group(1))
+                    loader = rdata.get("loaderData") or {}
+                    for v in loader.values():
+                        if isinstance(v, dict):
+                            items = ((v.get("videoInfoRes") or {}).get("item_list")) or []
+                            if items and isinstance(items[0], dict) and (items[0].get("video") or items[0].get("images")):
+                                d0 = items[0]
+                                if ((d0.get("video") or {}).get("bit_rate")) or d0.get("images"):
+                                    return d0
+            except Exception:
+                pass
+
+        with self.dy_lock:
+            port = self._ensure_dy_headless()
+            pages = json.loads(op.open(f"http://127.0.0.1:{port}/json/list", timeout=3).read().decode("utf-8"))
+            page = next((p for p in pages if p.get("type") == "page" and p.get("webSocketDebuggerUrl")), pages[0] if pages else None)
+            if not page or not page.get("webSocketDebuggerUrl"):
+                raise RuntimeError("未能连接无界面解析通道")
+            ws_url = page["webSocketDebuggerUrl"]
+            hook_js = """
+            window.__dy_detail = null;
+            (function() {
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(m, u) { this.__url = u; return origOpen.apply(this, arguments); };
+                XMLHttpRequest.prototype.send = function() {
+                    this.addEventListener('load', function() {
+                        if (this.__url && this.__url.indexOf('/aweme/v1/web/aweme/detail') !== -1) {
+                            try { window.__dy_detail = JSON.parse(this.responseText); } catch(e) {}
+                        }
+                    });
+                    return origSend.apply(this, arguments);
+                };
+                var origFetch = window.fetch;
+                window.fetch = function(input, init) {
+                    var u = typeof input === 'string' ? input : (input && input.url) || '';
+                    return origFetch.apply(this, arguments).then(function(resp) {
+                        if (u.indexOf('/aweme/v1/web/aweme/detail') !== -1) {
+                            resp.clone().json().then(function(d) { window.__dy_detail = d; }).catch(function(){});
+                        }
+                        return resp;
+                    });
+                };
+            })();
+            """
+            raw_json = self._ws_cdp_call(
+                ws_url,
+                [
+                    ("Page.enable", {}),
+                    ("Runtime.enable", {}),
+                    ("Page.addScriptToEvaluateOnNewDocument", {"source": hook_js}),
+                    ("Page.navigate", {"url": f"https://www.douyin.com/video/{aweme_id}"}),
+                ],
+                wait_expr="window.__dy_detail && window.__dy_detail.aweme_detail ? JSON.stringify(window.__dy_detail.aweme_detail) : ''",
+                timeout=13.0,
+            )
+            try:
+                self._ws_cdp_call(ws_url, [("Page.navigate", {"url": "about:blank"})])
+            except Exception:
+                pass
+            if not raw_json:
                 raise RuntimeError("未能从抖音页面获取到作品详情，可能触发了验证码或作品已删除")
-            return detail
+            return json.loads(raw_json)
 
     def _parse_douyin(self, raw_url):
         aweme_id = resolve_douyin_aweme_id(raw_url)
@@ -1462,6 +2077,203 @@ class Manager:
         self.parsed[url] = data
         return data
 
+    # ---- 全能直链 / 磁力 / BT 分流与任务创建 ----
+    def _probe_http_file(self, url, timeout=4.5):
+        """快速探测未知 HTTP/HTTPS 链接是否为可直接下载的非网页文件（跟随重定向，仅读取响应头）"""
+        proxy = self.pick_proxy(url)
+        openers = []
+        if proxy:
+            openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
+        openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Range": "bytes=0-0",
+            "Accept": "*/*",
+        }
+        for op in openers:
+            resp = None
+            try:
+                resp = op.open(urllib.request.Request(url, headers=headers), timeout=timeout)
+                final_url = resp.geturl() or url
+                hdrs = resp.headers
+                cd = (hdrs.get("Content-Disposition") or "").lower()
+                ctype = (hdrs.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                final_ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlsplit(final_url).path or ""))[1].lower()
+                cr = hdrs.get("Content-Range") or ""
+                m_cr = re.search(r"/(\d+)$", cr)
+                total_sz = int(m_cr.group(1)) if m_cr else int(hdrs.get("Content-Length") or 0)
+                if final_ext == ".torrent" or ctype == "application/x-bittorrent":
+                    fn = _filename_from_headers_or_url(hdrs, final_url)
+                    return {"mode": "magnet", "url": final_url, "title": os.path.splitext(fn)[0] or fn, "label": "BT种子"}
+                is_html = ctype in ("text/html", "application/xhtml+xml")
+                is_stream_manifest = ctype in ("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml") or final_ext in (".m3u8", ".mpd")
+                if is_stream_manifest:
+                    return None
+                if "attachment" in cd or "filename=" in cd or "filename*=" in cd or final_ext in STATIC_DIRECT_EXTS or (ctype and not is_html and not ctype.startswith("text/")):
+                    fn = _filename_from_headers_or_url(hdrs, final_url)
+                    ext_lbl = (os.path.splitext(fn)[1].lstrip(".").upper()[:8]) or "文件"
+                    return {
+                        "mode": "direct_file",
+                        "url": final_url,
+                        "filename": fn,
+                        "title": fn,
+                        "size": total_sz if total_sz > 1 else 0,
+                        "label": ext_lbl,
+                    }
+                return None
+            except urllib.error.HTTPError as he:
+                if he.code == 416:  # Range Not Satisfiable 说明就是静态文件
+                    fn = _filename_from_headers_or_url(he.headers, url)
+                    ext_lbl = (os.path.splitext(fn)[1].lstrip(".").upper()[:8]) or "文件"
+                    return {"mode": "direct_file", "url": url, "filename": fn, "title": fn, "size": 0, "label": ext_lbl}
+            except Exception:
+                continue
+            finally:
+                try:
+                    if resp is not None:
+                        resp.close()
+                except Exception:
+                    pass
+        return None
+
+    def classify_target(self, raw_input, allow_probe=True):
+        """智能识别用户输入链接类型：magnet / torrent / direct_file / media_page"""
+        u = extract_url_from_text(raw_input)
+        if not u:
+            raise ValueError("请输入有效的链接")
+        if os.path.isfile(u) and u.lower().endswith(".torrent"):
+            name = os.path.splitext(os.path.basename(u))[0] or "BT任务"
+            return {"mode": "torrent", "url": os.path.abspath(u), "title": name, "label": "BT种子"}
+        if re.match(r"^magnet:\?", u, re.I):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)
+            dn = (qs.get("dn") or [""])[0].strip()
+            if dn:
+                title = html.unescape(urllib.parse.unquote_plus(dn))
+            else:
+                hm = re.search(r"btih:([A-Za-z0-9]{16,64})", u, re.I)
+                title = f"磁力下载_{hm.group(1)[:12]}" if hm else "磁力下载任务"
+            return {"mode": "magnet", "url": u, "title": title, "label": "磁力BT"}
+        if re.match(r"^ftps?://", u, re.I):
+            fn = _filename_from_headers_or_url(None, u)
+            ext_lbl = (os.path.splitext(fn)[1].lstrip(".").upper()[:8]) or "FTP"
+            return {"mode": "direct_file", "url": u, "filename": fn, "title": fn, "size": 0, "label": ext_lbl}
+        if not re.match(r"^https?://", u, re.I):
+            raise ValueError("不支持的链接格式，请粘贴 http(s) / magnet: / thunder:// 链接或选择 .torrent 种子")
+
+        sp = urllib.parse.urlsplit(u)
+        host = (sp.hostname or "").lower()
+        path_unq = urllib.parse.unquote(sp.path or "")
+        ext = os.path.splitext(path_unq)[1].lower()
+
+        if ext in (".m3u8", ".mpd"):
+            return {"mode": "media_page", "url": u}
+        if ext == ".torrent":
+            base = os.path.splitext(os.path.basename(path_unq))[0] or "BT种子任务"
+            return {"mode": "magnet", "url": u, "title": _sanitize_filename(base), "label": "BT种子"}
+        if ext in STATIC_DIRECT_EXTS:
+            fn = _filename_from_headers_or_url(None, u)
+            ext_lbl = ext.lstrip(".").upper()[:8] or "直链"
+            return {"mode": "direct_file", "url": u, "filename": fn, "title": fn, "size": 0, "label": ext_lbl}
+
+        is_known_media = any(host == h or host.endswith("." + h) for h in KNOWN_MEDIA_HOSTS)
+        if is_known_media or ext in WEBPAGE_EXTS:
+            return {"mode": "media_page", "url": u}
+
+        if allow_probe:
+            probed = self._probe_http_file(u)
+            if probed:
+                return probed
+        return {"mode": "media_page", "url": u}
+
+    def _pick_unique_out_name(self, out_dir, filename):
+        """为新直链任务挑选不覆盖已有完成文件的文件名（保留 .aria2 断点续传兼容性）"""
+        clean = _sanitize_filename(filename)
+        root, ext = os.path.splitext(clean)
+        cand = clean
+        idx = 1
+        while True:
+            full = os.path.join(out_dir, cand)
+            if not os.path.exists(full):
+                return cand
+            if os.path.exists(full + ".aria2"):
+                return cand
+            cand = f"{root} ({idx}){ext}"
+            idx += 1
+
+    def add_aria2_task(self, target):
+        """将直链文件、磁力链接或 .torrent 种子直接加入下载队列立即开下"""
+        mode = target["mode"]
+        url = target["url"]
+        out_dir = self.settings["save_dir"]
+        os.makedirs(out_dir, exist_ok=True)
+        aria2_out = ""
+        if mode == "direct_file":
+            choice = "aria2:direct"
+            raw_fn = target.get("filename") or ""
+            # 仅当明确解析出带后缀的文件名时锁定输出文件名；否则交给 aria2 根据响应头自动命名
+            if raw_fn and os.path.splitext(raw_fn)[1]:
+                aria2_out = self._pick_unique_out_name(out_dir, raw_fn)
+                title = aria2_out
+            else:
+                title = target.get("title") or _filename_from_headers_or_url(None, url)
+        elif mode == "torrent":
+            choice = "aria2:torrent"
+            title = target.get("title") or os.path.splitext(os.path.basename(url))[0]
+        else:
+            choice = "aria2:magnet"
+            title = target.get("title") or "磁力下载任务"
+        label = target.get("label") or ("磁力BT" if mode == "magnet" else ("BT种子" if mode == "torrent" else "直链"))
+        t = {
+            "id": uuid.uuid4().hex[:12],
+            "url": url,
+            "title": title,
+            "thumbnail": "",
+            "uploader": "",
+            "label": label,
+            "choice": choice,
+            "out_dir": out_dir,
+            "status": "queued",
+            "progress": 0,
+            "downloaded": 0,
+            "total": int(target.get("size") or 0),
+            "speed": 0,
+            "eta": None,
+            "error": "",
+            "files": [os.path.join(out_dir, aria2_out)] if aria2_out else [],
+            "flag": None,
+            "created_at": time.time(),
+            "phase": "准备连接",
+            "direct_urls": [],
+            "dash_video_url": "",
+            "dash_audio_url": "",
+            "aria2_out": aria2_out,
+            "bt_root_dir": "",
+        }
+        with self.lock:
+            self.tasks.append(t)
+            self._save_tasks()
+        self.schedule()
+        return t["id"], title, label
+
+    def smart_submit(self, raw_input):
+        """统一智能入口：直链 / 磁力 / 迅雷链 / 种子直接入队开下；视频平台网页返回画质解析结果"""
+        target = self.classify_target(raw_input, allow_probe=True)
+        if target["mode"] in ("magnet", "torrent", "direct_file"):
+            tid, title, label = self.add_aria2_task(target)
+            return {"ok": True, "mode": "direct_started", "kind": target["mode"], "task_id": tid, "title": title, "label": label}
+        try:
+            d = dict(self.parse(target["url"]))
+            d.pop("_dy_streams", None)
+            return {"ok": True, "mode": "parsed", "data": d}
+        except Exception as e:
+            # 兜底：若 yt-dlp 报 Unsupported URL，再强制探测一次是否为重定向直链文件
+            if "unsupported url" in str(e).lower():
+                probed = self._probe_http_file(target["url"], timeout=6.0)
+                if probed:
+                    tid, title, label = self.add_aria2_task(probed)
+                    return {"ok": True, "mode": "direct_started", "kind": probed["mode"], "task_id": tid, "title": title, "label": label}
+            return {"ok": False, "error": clean_error(e)}
+
     # ---- 任务操作 ----
     def add_task(self, url, value, label, direct_url="", custom_title="", batch_index=0, batch_subfolder=None,
                  dash_video_url="", dash_audio_url=""):
@@ -1571,14 +2383,27 @@ class Manager:
                 self.resume(t["id"])
 
     def _cleanup(self, t):
-        """删除未完成的临时文件"""
+        """删除未完成的临时文件（兼容 yt-dlp .part 与 aria2 .aria2 控制文件及 BT 临时目录）"""
         for f in t.get("files") or []:
-            for p in (f, f + ".part", f + ".ytdl") + tuple(glob.glob(glob.escape(f) + ".part-Frag*")):
+            for p in (f, f + ".part", f + ".ytdl", f + ".aria2") + tuple(glob.glob(glob.escape(f) + ".part-Frag*")):
                 try:
                     if os.path.isfile(p):
                         os.remove(p)
                 except OSError:
                     pass
+        bt_root = t.get("bt_root_dir") or ""
+        if bt_root and os.path.abspath(bt_root) != os.path.abspath(t.get("out_dir") or ""):
+            for p in (bt_root + ".aria2",):
+                try:
+                    if os.path.isfile(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+            try:
+                if os.path.isdir(bt_root):
+                    shutil.rmtree(bt_root, ignore_errors=True)
+            except OSError:
+                pass
 
     def schedule(self):
         with self.lock:
@@ -1989,10 +2814,194 @@ class Manager:
                     raise
         raise last_err
 
+    def _fetch_remote_torrent_b64(self, url):
+        proxy = self.pick_proxy(url)
+        openers = []
+        if proxy:
+            openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
+        openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+        last_err = None
+        for op in openers:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                data = op.open(req, timeout=15).read(15 * 1024 * 1024)
+                if data:
+                    return base64.b64encode(data).decode("ascii")
+            except Exception as e:
+                last_err = e
+        raise RuntimeError(f"下载远程种子文件失败：{clean_error(last_err)}")
+
+    def _download_aria2_task(self, t):
+        """通过内置 aria2c 下载直链文件、磁力链接 (Magnet) 或本地/远程 .torrent 种子"""
+        choice = str(t.get("choice") or "aria2:direct")
+        url = t["url"]
+        out_dir = t["out_dir"]
+        os.makedirs(out_dir, exist_ok=True)
+
+        def _run_once(proxy_str="", referer_str=""):
+            if choice == "aria2:torrent":
+                if not os.path.isfile(url):
+                    raise RuntimeError(f"种子文件不存在：{url}")
+                with open(url, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                gid = self.aria2.rpc("aria2.addTorrent", [b64, [], {"dir": out_dir}])
+            elif choice == "aria2:magnet":
+                if re.match(r"^https?://", url, re.I):
+                    b64 = self._fetch_remote_torrent_b64(url)
+                    gid = self.aria2.rpc("aria2.addTorrent", [b64, [], {"dir": out_dir}])
+                else:
+                    gid = self.aria2.rpc("aria2.addUri", [[url], {"dir": out_dir}])
+            else:
+                opts = {"dir": out_dir}
+                if t.get("aria2_out"):
+                    opts["out"] = t["aria2_out"]
+                if proxy_str:
+                    opts["all-proxy"] = proxy_str
+                if referer_str:
+                    opts["referer"] = referer_str
+                gid = self.aria2.rpc("aria2.addUri", [[url], opts])
+
+            st = {}
+            while True:
+                if t.get("flag"):
+                    flg = t["flag"]
+                    try:
+                        self.aria2.rpc("aria2.forceRemove", [gid])
+                    except Exception:
+                        pass
+                    try:
+                        self.aria2.rpc("aria2.removeDownloadResult", [gid])
+                    except Exception:
+                        pass
+                    raise TaskAborted(flg)
+
+                st = self.aria2.rpc("aria2.tellStatus", [gid]) or {}
+                followed = st.get("followedBy") or []
+                if followed:
+                    try:
+                        self.aria2.rpc("aria2.removeDownloadResult", [gid])
+                    except Exception:
+                        pass
+                    gid = followed[0]
+                    continue
+
+                raw_files = [f for f in (st.get("files") or []) if f.get("path")]
+                for fobj in raw_files:
+                    fp = os.path.normpath(fobj["path"])
+                    if fp not in t["files"]:
+                        t["files"].append(fp)
+                    try:
+                        rel = os.path.relpath(fp, out_dir)
+                        parts = rel.split(os.sep)
+                        if len(parts) > 1 and parts[0] not in (".", ".."):
+                            t["bt_root_dir"] = os.path.join(out_dir, parts[0])
+                    except Exception:
+                        pass
+
+                bt_obj = st.get("bittorrent") or {}
+                bt_name = ((bt_obj.get("info") or {}).get("name") or "").strip()
+                if bt_name and t.get("title") != bt_name:
+                    t["title"] = bt_name
+                elif choice == "aria2:direct" and not t.get("aria2_out") and raw_files:
+                    bn = os.path.basename(raw_files[0]["path"])
+                    if bn:
+                        t["title"] = bn
+                        t["aria2_out"] = bn
+
+                total = int(st.get("totalLength") or 0)
+                done = int(st.get("completedLength") or 0)
+                spd = int(st.get("downloadSpeed") or 0)
+                conns = int(st.get("connections") or 0)
+                seeders = int(st.get("numSeeders") or 0)
+                rem = int((total - done) / spd) if (spd > 0 and total > done) else None
+                pct = round(done / total * 100, 1) if total > 0 else 0.0
+
+                if choice in ("aria2:magnet", "aria2:torrent") or bt_obj:
+                    if total <= 0 and not bt_name:
+                        phase = f"获取磁力元数据 · {conns} 节点"
+                    else:
+                        phase = f"BT · {conns} 连接 / {seeders} 做种"
+                else:
+                    phase = f"高速直下 · {conns} 连接" if conns > 1 else "直链下载"
+
+                t.update(downloaded=done, total=total, progress=pct, speed=spd, eta=rem, phase=phase)
+
+                st_status = st.get("status")
+                if st_status == "complete":
+                    try:
+                        self.aria2.rpc("aria2.removeDownloadResult", [gid])
+                    except Exception:
+                        pass
+                    break
+                if (choice in ("aria2:magnet", "aria2:torrent") or bt_obj) and str(st.get("seeder")).lower() == "true" and total > 0 and done >= total:
+                    if self.settings.get("bt_stop_seeding", True):
+                        try:
+                            self.aria2.rpc("aria2.forceRemove", [gid])
+                        except Exception:
+                            pass
+                        try:
+                            self.aria2.rpc("aria2.removeDownloadResult", [gid])
+                        except Exception:
+                            pass
+                    break
+                if st_status == "error":
+                    ecode = str(st.get("errorCode") or "")
+                    emsg = st.get("errorMessage") or f"aria2 下载失败 (code={ecode})"
+                    try:
+                        self.aria2.rpc("aria2.removeDownloadResult", [gid])
+                    except Exception:
+                        pass
+                    err = RuntimeError(emsg)
+                    err.aria2_code = ecode
+                    raise err
+                time.sleep(0.38)
+
+            if t.get("bt_root_dir") and os.path.exists(t["bt_root_dir"]):
+                return os.path.normpath(t["bt_root_dir"])
+            if raw_files:
+                return os.path.normpath(raw_files[0]["path"])
+            if t.get("aria2_out"):
+                return os.path.normpath(os.path.join(out_dir, t["aria2_out"]))
+            return out_dir
+
+        if choice != "aria2:direct":
+            return _run_once()
+
+        # 直链文件智能容错：优先按代理策略下载；遇网络/代理异常自动切换直连或系统代理重试，遇 403 自动补同源 Referer 重试
+        p1 = self.pick_proxy(url)
+        sp = system_proxy()
+        p2 = "" if p1 else (sp if (sp and proxy_alive(sp)) else None)
+        sp_url = urllib.parse.urlsplit(url)
+        origin_ref = f"{sp_url.scheme}://{sp_url.netloc}/" if sp_url.scheme and sp_url.netloc else ""
+        attempts = [(p1, "")]
+        if origin_ref:
+            attempts.append((p1, origin_ref))
+        if p2 is not None and p2 != p1:
+            attempts.append((p2, origin_ref))
+
+        last_err = None
+        for idx, (px, ref) in enumerate(attempts):
+            try:
+                return _run_once(proxy_str=px, referer_str=ref)
+            except TaskAborted:
+                raise
+            except Exception as e:
+                last_err = e
+                ecode = getattr(e, "aria2_code", "")
+                msg_low = str(e).lower()
+                # HTTP 404 / 磁盘空间不足等确定性错误不重复重试
+                if ecode in ("3", "9", "13", "14", "15", "16", "17", "18") or "404" in msg_low:
+                    raise
+                if idx + 1 < len(attempts):
+                    continue
+        raise last_err
+
     def _worker(self, t):
         try:
             os.makedirs(t["out_dir"], exist_ok=True)
-            if t.get("dash_video_url") and t.get("dash_audio_url"):
+            if str(t.get("choice") or "").startswith("aria2:"):
+                path = self._download_aria2_task(t)
+            elif t.get("dash_video_url") and t.get("dash_audio_url"):
                 try:
                     path = self._download_bili_dash_task(t)
                 except TaskAborted:
@@ -2004,7 +3013,15 @@ class Manager:
                 path = self._download_douyin_task(t)
             else:
                 path = self._run_ydl_download(t)
-            size = os.path.getsize(path) if path and os.path.exists(path) else t.get("total", 0)
+            if path and os.path.isdir(path):
+                size = sum(
+                    os.path.getsize(os.path.join(dp, fn))
+                    for dp, _, fns in os.walk(path)
+                    for fn in fns
+                    if os.path.isfile(os.path.join(dp, fn))
+                ) or t.get("total", 0)
+            else:
+                size = os.path.getsize(path) if path and os.path.exists(path) else t.get("total", 0)
             with self.lock:
                 if t in self.tasks:
                     self.tasks.remove(t)
@@ -2037,7 +3054,7 @@ class Manager:
             self.schedule()
 
     def batch_add_tasks(self, text, preset="best"):
-        """批量解析多行链接并按预设画质加入下载队列"""
+        """批量导入多行链接（支持混合粘贴文件直链、磁力链、迅雷专用链与各平台视频链接）"""
         urls = []
         seen = set()
         for line in (text or "").splitlines():
@@ -2045,11 +3062,16 @@ class Manager:
             if not s:
                 continue
             u = extract_url_from_text(s)
-            if re.match(r"^https?://", u, re.I) and u not in seen:
+            is_valid = bool(
+                re.match(r"^(?:https?|ftps?)://", u, re.I)
+                or re.match(r"^magnet:\?", u, re.I)
+                or (u.lower().endswith(".torrent") and os.path.isfile(u))
+            )
+            if is_valid and u not in seen:
                 seen.add(u)
                 urls.append(u)
         if not urls:
-            return {"ok": False, "error": "未检测到有效链接，请每行粘贴一条 http/https 链接"}
+            return {"ok": False, "error": "未检测到有效链接，请每行粘贴一条直链 / 磁力链接 (magnet:) / 迅雷链 / 视频链接"}
 
         def _pick_opt(opts):
             if not opts:
@@ -2080,7 +3102,12 @@ class Manager:
             ok_n, fail_n = 0, 0
             for idx, u in enumerate(urls, 1):
                 try:
-                    info = self.parse(u)
+                    target = self.classify_target(u, allow_probe=True)
+                    if target["mode"] in ("magnet", "torrent", "direct_file"):
+                        self.add_aria2_task(target)
+                        ok_n += 1
+                        continue
+                    info = self.parse(target["url"])
                     opt = _pick_opt(info.get("options") or [])
                     if not opt:
                         raise ValueError("无可下载项")
@@ -2088,7 +3115,7 @@ class Manager:
                     ok_n += 1
                 except Exception as e:
                     fail_n += 1
-                    self.toast(f"批量解析失败 ({idx}/{len(urls)})：{clean_error(e)}", "error")
+                    self.toast(f"批量添加失败 ({idx}/{len(urls)})：{clean_error(e)}", "error")
             self.toast(f"批量导入完成：成功加入 {ok_n} 条，失败 {fail_n} 条", "success" if ok_n else "error")
 
         threading.Thread(target=_worker_batch, daemon=True).start()
@@ -2184,6 +3211,7 @@ class Manager:
     def state(self):
         with self.lock:
             toasts, self.toasts = self.toasts, []
+            notifs, self.notifications = self.notifications, []
             parse_url, self.pending_parse_url = self.pending_parse_url, ""
             fields = ("id", "url", "title", "thumbnail", "uploader", "label", "status", "progress",
                       "downloaded", "total", "speed", "eta", "error", "phase", "out_dir")
@@ -2196,8 +3224,11 @@ class Manager:
                 "tasks": [{k: t.get(k) for k in fields} for t in self.tasks],
                 "history": hist,
                 "toasts": toasts,
+                "notifications": notifs,
                 "pending_clip": self.pending_clip,
                 "pending_parse_url": parse_url,
+                "focus_seq": self.focus_seq,
+                "settings": dict(self.settings),
             }
 
 
@@ -2270,37 +3301,66 @@ def _browser_ext_page_url(bname):
     return "edge://extensions/" if (bname or "").lower() == "edge" else "chrome://extensions/"
 
 
-def _render_ext_install_page(bname, ext_path):
+M3_PALETTES = {
+    "indigo": {
+        "dark": {"bg": "#121318", "surf": "#1E1F26", "surfHigh": "#282A32", "primary": "#BDC2FF", "onPrimary": "#242B61", "pCont": "#3B4279", "onPCont": "#DFE0FF", "text": "#E3E1E9", "muted": "#C6C5D0", "outline": "#45464F", "ok": "#83D996"},
+        "light": {"bg": "#FAF8FF", "surf": "#EEEDF4", "surfHigh": "#E8E7EF", "primary": "#525A92", "onPrimary": "#FFFFFF", "pCont": "#DFE0FF", "onPCont": "#0D154B", "text": "#1A1B21", "muted": "#45464F", "outline": "#C6C5D0", "ok": "#1E6C36"},
+    },
+    "blue": {
+        "dark": {"bg": "#101418", "surf": "#1D2024", "surfHigh": "#272A2F", "primary": "#9ECAFF", "onPrimary": "#003258", "pCont": "#00497D", "onPCont": "#D1E4FF", "text": "#E1E2E8", "muted": "#C3C7CF", "outline": "#43474E", "ok": "#83D996"},
+        "light": {"bg": "#F8F9FF", "surf": "#ECEEF4", "surfHigh": "#E6E8EE", "primary": "#1960A5", "onPrimary": "#FFFFFF", "pCont": "#D1E4FF", "onPCont": "#001D36", "text": "#191C20", "muted": "#43474E", "outline": "#C3C7CF", "ok": "#1E6C36"},
+    },
+    "emerald": {
+        "dark": {"bg": "#0F1512", "surf": "#1B211E", "surfHigh": "#252B28", "primary": "#86D6A5", "onPrimary": "#003820", "pCont": "#005231", "onPCont": "#A2F2BF", "text": "#DFE4DF", "muted": "#BFC9C2", "outline": "#404943", "ok": "#86D6A5"},
+        "light": {"bg": "#F5FBF6", "surf": "#E9EFEA", "surfHigh": "#E3EAE4", "primary": "#136B43", "onPrimary": "#FFFFFF", "pCont": "#A2F2BF", "onPCont": "#002111", "text": "#171D1A", "muted": "#404943", "outline": "#BFC9C2", "ok": "#136B43"},
+    },
+    "amber": {
+        "dark": {"bg": "#17130E", "surf": "#231F1A", "surfHigh": "#2E2924", "primary": "#FFB958", "onPrimary": "#452B00", "pCont": "#633F00", "onPCont": "#FFDDB5", "text": "#EBE1D9", "muted": "#D3C4B4", "outline": "#4F4539", "ok": "#83D996"},
+        "light": {"bg": "#FFF8F3", "surf": "#F4EDE5", "surfHigh": "#EFE7DF", "primary": "#825500", "onPrimary": "#FFFFFF", "pCont": "#FFDDB5", "onPCont": "#2A1800", "text": "#1F1B16", "muted": "#4F4539", "outline": "#D3C4B4", "ok": "#1E6C36"},
+    },
+    "rose": {
+        "dark": {"bg": "#191114", "surf": "#261D20", "surfHigh": "#31282B", "primary": "#FFB1C5", "onPrimary": "#541D30", "pCont": "#703346", "onPCont": "#FFD9E1", "text": "#EFDFE2", "muted": "#D6C2C6", "outline": "#524347", "ok": "#83D996"},
+        "light": {"bg": "#FFF8F8", "surf": "#F6EBED", "surfHigh": "#F0E5E7", "primary": "#8C4A5E", "onPrimary": "#FFFFFF", "pCont": "#FFD9E1", "onPCont": "#3A071B", "text": "#22191C", "muted": "#524347", "outline": "#D6C2C6", "ok": "#1E6C36"},
+    },
+}
+
+
+def _render_ext_install_page(bname, ext_path, settings=None):
     ext_url = _browser_ext_page_url(bname)
     safe_bname = html.escape(bname or "浏览器")
     safe_url = html.escape(ext_url)
     safe_path = html.escape(ext_path)
+    st = settings or {}
+    seed = st.get("seed_color") if st.get("seed_color") in M3_PALETTES else "indigo"
+    mode = "light" if st.get("theme_mode") == "light" else "dark"
+    pal = M3_PALETTES[seed][mode]
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>WZ下载器 Pro · 浏览器扩展安装向导</title>
+<title>WZ下载器 Pro · Material 3 浏览器扩展安装向导</title>
 <style>
   *{{box-sizing:border-box;margin:0;padding:0}}
-  body{{background:#0d0f15;color:#e8eaf2;font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}}
-  .card{{width:100%;max-width:640px;background:#151823;border:1px solid #262b3b;border-radius:16px;padding:28px 30px;box-shadow:0 20px 50px rgba(0,0,0,.45)}}
-  .head{{display:flex;align-items:center;gap:14px;margin-bottom:18px}}
-  .logo{{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#7c5cff,#3fa9ff);display:grid;place-items:center;font-weight:700;font-size:20px;color:#fff;flex-shrink:0}}
-  h1{{font-size:20px;font-weight:700}}
-  .sub{{color:#8a90a6;font-size:13px;margin-top:4px;line-height:1.5}}
-  .note{{background:rgba(124,92,255,.1);border:1px solid rgba(124,92,255,.32);border-radius:10px;padding:10px 14px;font-size:12.5px;color:#cbd5e1;line-height:1.6;margin-bottom:18px}}
-  .step{{background:#1b1f2d;border:1px solid #262b3b;border-radius:12px;padding:14px 16px;margin-bottom:12px}}
-  .step b{{display:block;font-size:14px;margin-bottom:6px;color:#fff}}
-  .step p{{color:#9aa1b8;font-size:12.5px;line-height:1.65}}
-  .row{{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}}
-  code{{background:#0d0f15;border:1px solid #262b3b;padding:5px 10px;border-radius:8px;font-family:Consolas,monospace;font-size:13px;color:#7dd3fc;user-select:all}}
-  .btn{{height:34px;padding:0 14px;border-radius:8px;border:none;cursor:pointer;font:inherit;font-size:13px;font-weight:600;transition:.15s}}
-  .btn-p{{background:linear-gradient(135deg,#7c5cff,#3fa9ff);color:#fff}}
-  .btn-p:hover{{filter:brightness(1.1)}}
-  .btn-g{{background:#0d0f15;border:1px solid #2e354a;color:#e8eaf2}}
-  .btn-g:hover{{border-color:#7c5cff}}
-  .ok{{color:#2ecc8f;font-size:12.5px;font-weight:600}}
-  kbd{{background:#0d0f15;border:1px solid #353c54;border-radius:5px;padding:1px 6px;font-size:12px;color:#e8eaf2}}
+  body{{background:{pal['bg']};color:{pal['text']};font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}}
+  .card{{width:100%;max-width:660px;background:{pal['surf']};border:1px solid {pal['outline']};border-radius:28px;padding:30px 32px;box-shadow:0 16px 40px rgba(0,0,0,.22)}}
+  .head{{display:flex;align-items:center;gap:16px;margin-bottom:20px}}
+  .logo{{width:52px;height:52px;border-radius:18px;background:{pal['pCont']};color:{pal['onPCont']};display:grid;place-items:center;font-weight:700;font-size:22px;flex-shrink:0}}
+  h1{{font-size:21px;font-weight:700;letter-spacing:-0.2px}}
+  .sub{{color:{pal['muted']};font-size:13.5px;margin-top:4px;line-height:1.5}}
+  .note{{background:{pal['pCont']};color:{pal['onPCont']};border-radius:18px;padding:12px 16px;font-size:13px;line-height:1.65;margin-bottom:18px}}
+  .step{{background:{pal['surfHigh']};border-radius:20px;padding:16px 18px;margin-bottom:14px}}
+  .step b{{display:block;font-size:14.5px;margin-bottom:6px}}
+  .step p{{color:{pal['muted']};font-size:13px;line-height:1.65}}
+  .row{{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}}
+  code{{background:{pal['bg']};border:1px solid {pal['outline']};padding:6px 12px;border-radius:12px;font-family:Consolas,monospace;font-size:13px;color:{pal['primary']};user-select:all}}
+  .btn{{height:38px;padding:0 18px;border-radius:999px;border:none;cursor:pointer;font:inherit;font-size:13px;font-weight:600;transition:border-radius .22s cubic-bezier(.2,0,0,1),transform .15s,filter .15s}}
+  .btn:active{{border-radius:12px;transform:scale(.97)}}
+  .btn-p{{background:{pal['primary']};color:{pal['onPrimary']}}}
+  .btn-p:hover{{filter:brightness(1.06)}}
+  .btn-g{{background:{pal['surf']};border:1px solid {pal['outline']};color:{pal['text']}}}
+  .btn-g:hover{{border-color:{pal['primary']}}}
+  .ok{{color:{pal['ok']};font-size:13px;font-weight:600}}
+  kbd{{background:{pal['bg']};border:1px solid {pal['outline']};border-radius:7px;padding:2px 7px;font-size:12px}}
 </style>
 </head>
 <body>
@@ -2309,15 +3369,15 @@ def _render_ext_install_page(bname, ext_path):
     <div class="logo">↓</div>
     <div>
       <h1>WZ下载器 Pro · 3 秒拖入安装（{safe_bname}）</h1>
-      <div class="sub">无需点「加载解压缩的扩展」翻找目录，直接把文件夹拖进扩展页即可完成！</div>
+      <div class="sub">Material 3 Expressive 统一视觉 · 直接拖入文件夹即可完成安装</div>
     </div>
   </div>
   <div class="note">
-    💡 <b>为什么没有直接跳进扩展页？</b> 出于安全机制，Edge / Chrome 禁止外部程序通过命令行直接打开 <code>{safe_url}</code> 内部页，因此为你打开了本向导页，并已将扩展页地址复制到剪贴板。
+    💡 <b>为什么没有直接跳进扩展页？</b> 出于浏览器安全限制，Edge / Chrome 禁止外部程序直接打开 <code>{safe_url}</code>，已自动将地址复制到剪贴板。
   </div>
   <div class="step">
     <b>第 1 步：前往 {safe_bname} 扩展管理页</b>
-    <p>按下 <kbd>Ctrl+L</kbd> 聚焦地址栏 → 按 <kbd>Ctrl+V</kbd> 粘贴 → 按 <kbd>Enter</kbd> 回车即可立刻打开扩展页：</p>
+    <p>按下 <kbd>Ctrl+L</kbd> 聚焦地址栏 → 按 <kbd>Ctrl+V</kbd> 粘贴 → 按 <kbd>Enter</kbd> 回车即可打开扩展管理页：</p>
     <div class="row">
       <code id="ext-url">{safe_url}</code>
       <button class="btn btn-p" onclick="cp('{safe_url}','m1')">复制扩展页地址</button>
@@ -2325,14 +3385,14 @@ def _render_ext_install_page(bname, ext_path):
     </div>
   </div>
   <div class="step">
-    <b>第 2 步：打开「开发人员模式」并直接拖入文件夹</b>
-    <p>在扩展页打开 <b>开发人员模式</b> 开关，然后把刚弹出的资源管理器里已经高亮选中的 <code>browser-extension</code> 文件夹<b>直接拖进扩展管理页空白处</b>即可一秒装好！</p>
+    <b>第 2 步：开启「开发人员模式」并直接拖入文件夹</b>
+    <p>打开扩展页的 <b>开发人员模式</b> 开关，把刚弹出的资源管理器中已高亮选中的 <code>browser-extension</code> 文件夹<b>直接拖入网页空白处</b>即可！</p>
     <div class="row">
       <button class="btn btn-g" onclick="openFolder()">重新定位插件文件夹</button>
       <button class="btn btn-g" onclick="cp({json.dumps(ext_path)},'m2')">复制插件路径</button>
       <span class="ok" id="m2"></span>
     </div>
-    <p style="margin-top:8px;font-size:11.5px;word-break:break-all;color:#6f7791">路径：{safe_path}</p>
+    <p style="margin-top:10px;font-size:11.5px;word-break:break-all;opacity:.75">路径：{safe_path}</p>
   </div>
 </div>
 <script>
@@ -2350,10 +3410,93 @@ function openFolder(){{
 </html>"""
 
 
-def start_local_bridge(mgr):
-    """启动本地 127.0.0.1:17890 桥接服务，供独立浏览器插件在需要时联动调用，并提供缩略图防盗链代理"""
+def do_install_extension(mode="auto"):
+    ext_path = export_extension_files()
+    try:
+        subprocess.run(["clip"], input=ext_path.encode("utf-16le"), check=False,
+                       creationflags=0x08000000 if os.name == "nt" else 0)
+    except Exception:
+        pass
+    bname, bexe = find_browser_exe()
+    if mode == "folder":
+        os.startfile(ext_path)
+        return {"ok": True, "path": ext_path, "msg": "已打开插件目录并将路径复制到剪贴板"}
+    if mode == "userscript":
+        script_url = f"http://127.0.0.1:{LOCAL_PORT}/wzdownloader.user.js"
+        if bexe:
+            subprocess.Popen([bexe, script_url])
+        else:
+            os.startfile(script_url)
+        return {"ok": True, "path": ext_path, "msg": "已在浏览器打开油猴脚本安装页！安装后可关闭开发人员模式，彻底告别弹窗！"}
+    if mode == "scriptcat":
+        store_url = "https://microsoftedge.microsoft.com/addons/detail/scriptcat/liilgpjgabokdklappibcjfablkpcekh"
+        if bexe:
+            subprocess.Popen([bexe, store_url])
+        else:
+            os.startfile(store_url)
+        return {"ok": True, "path": ext_path, "msg": "已打开微软官方商店（脚本猫 ScriptCat）！"}
+    if mode == "launch" and bexe:
+        profile_dir = os.path.join(DATA_DIR, "browser-profile")
+        os.makedirs(profile_dir, exist_ok=True)
+        subprocess.Popen([
+            bexe,
+            f"--user-data-dir={profile_dir}",
+            f"--load-extension={ext_path}",
+            "--no-first-run",
+            "https://www.bilibili.com",
+        ])
+        return {"ok": True, "path": ext_path, "msg": f"已启动挂载好独立插件的 {bname} 浏览器！"}
+    ext_page_url = _browser_ext_page_url(bname)
+    try:
+        subprocess.run(["clip"], input=ext_page_url.encode("utf-16le"), check=False,
+                       creationflags=0x08000000 if os.name == "nt" else 0)
+    except Exception:
+        pass
+    guide_url = f"http://127.0.0.1:{LOCAL_PORT}/install-extension"
+    if bexe:
+        subprocess.Popen([bexe, guide_url])
+    else:
+        os.startfile(guide_url)
+    subprocess.Popen(f'explorer /select,"{os.path.normpath(ext_path)}"')
+    return {"ok": True, "path": ext_path, "msg": f"已打开安装向导并复制 {ext_page_url}：按 Ctrl+L → Ctrl+V 回车进扩展页，拖入高亮文件夹即可！"}
+
+
+def do_open_folder(mgr, path):
+    norm = os.path.normpath(path) if path else ""
+    save_root = os.path.normpath(mgr.settings["save_dir"])
+    if norm and os.path.isfile(norm):
+        subprocess.Popen(f'explorer /select,"{norm}"')
+    elif norm and os.path.isdir(norm) and os.path.abspath(norm) != os.path.abspath(save_root):
+        subprocess.Popen(f'explorer /select,"{norm}"')
+    else:
+        d = norm if (norm and os.path.isdir(norm)) else save_root
+        os.makedirs(d, exist_ok=True)
+        os.startfile(d)
+
+
+def do_delete_history(mgr, hid, delete_file=False):
+    save_root = os.path.abspath(mgr.settings["save_dir"])
+    with mgr.lock:
+        for h in list(mgr.history):
+            if h["id"] == hid:
+                mgr.history.remove(h)
+                p = h.get("path") or ""
+                if delete_file and p and os.path.exists(p):
+                    try:
+                        if os.path.isdir(p) and os.path.abspath(p) != save_root:
+                            shutil.rmtree(p, ignore_errors=True)
+                        elif os.path.isfile(p):
+                            os.remove(p)
+                    except OSError:
+                        pass
+        mgr._save_history()
+
+
+def run_daemon_server(mgr):
+    """启动本地 127.0.0.1:17890 全功能 REST 服务（同时服务原生 Jetpack Compose 前端与浏览器插件）"""
     img_cache = {}
     img_cache_order = []
+    server_ref = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -2379,8 +3522,37 @@ def start_local_bridge(mgr):
         def do_GET(self):
             if self.path.startswith("/api/ping"):
                 self._send_json({"ok": True, "app": APP_NAME, "version": APP_VERSION, "settings": mgr.settings})
+            elif self.path.startswith("/api/state"):
+                self._send_json({"ok": True, **mgr.state()})
             elif self.path.startswith("/api/settings"):
                 self._send_json({"ok": True, "settings": mgr.settings})
+            elif self.path.startswith("/api/app_info"):
+                ext_path = export_extension_files()
+                bname, _ = find_browser_exe()
+                self._send_json({
+                    "ok": True,
+                    "info": {
+                        "name": "WZ下载器",
+                        "version": APP_VERSION,
+                        "updated": APP_UPDATED,
+                        "author": APP_AUTHOR,
+                        "author_url": APP_AUTHOR_URL,
+                        "repo_url": APP_REPO_URL,
+                        "releases_url": APP_RELEASES_URL,
+                        "ytdlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
+                        "ytdlp_override": YTDLP_USING_OVERRIDE,
+                        "aria2_version": mgr.aria2.get_version(),
+                        "tracker_count": len(mgr.aria2.load_trackers()),
+                        "data_dir": DATA_DIR,
+                        "ext_path": ext_path,
+                        "ext_browser": bname or "Edge / Chrome",
+                    },
+                })
+            elif self.path.startswith("/api/clipboard"):
+                try:
+                    self._send_json({"ok": True, "text": (get_clipboard_text() or "").strip()})
+                except Exception:
+                    self._send_json({"ok": True, "text": ""})
             elif self.path.startswith("/api/proxy_img"):
                 try:
                     qs = urllib.parse.urlsplit(self.path).query
@@ -2397,11 +3569,14 @@ def start_local_bridge(mgr):
                         is_bili = bool(re.search(r"(?:hdslb\.com|bilibili\.com)", target, re.I))
                         ref = "https://www.instagram.com/" if is_ig else ("https://x.com/" if is_x else ("https://www.bilibili.com/" if is_bili else "https://www.douyin.com/"))
                         req = urllib.request.Request(target, headers={
-                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                             "Referer": ref,
                             "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
                         })
-                        openers = [urllib.request.build_opener(), urllib.request.build_opener(urllib.request.ProxyHandler({}))] if (is_ig or is_x or "ytimg" in target) else [urllib.request.build_opener(urllib.request.ProxyHandler({})), urllib.request.build_opener()]
+                        px = mgr.pick_proxy(target)
+                        px_op = urllib.request.build_opener(urllib.request.ProxyHandler({"http": px, "https": px})) if px else None
+                        dir_op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        openers = ([px_op, dir_op] if px_op else [dir_op]) if (is_ig or is_x or "ytimg" in target or not is_domestic(target)) else ([dir_op, px_op] if px_op else [dir_op])
                         data = b""
                         ctype = "image/jpeg"
                         for op in openers:
@@ -2418,7 +3593,7 @@ def start_local_bridge(mgr):
                             return
                         img_cache[target] = (ctype, data)
                         img_cache_order.append(target)
-                        if len(img_cache_order) > 80:
+                        if len(img_cache_order) > 100:
                             old_k = img_cache_order.pop(0)
                             img_cache.pop(old_k, None)
                     self.send_response(200)
@@ -2436,7 +3611,7 @@ def start_local_bridge(mgr):
                 try:
                     ext_path = export_extension_files()
                     bname, _ = find_browser_exe()
-                    body = _render_ext_install_page(bname, ext_path).encode("utf-8")
+                    body = _render_ext_install_page(bname, ext_path, mgr.settings).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -2475,13 +3650,8 @@ def start_local_bridge(mgr):
                 payload = {}
 
             if self.path.startswith("/api/focus"):
-                try:
-                    cb = getattr(mgr, "_focus_cb", None)
-                    if cb:
-                        cb()
-                    self._send_json({"ok": True})
-                except Exception as e:
-                    self._send_json({"ok": False, "error": clean_error(e)})
+                mgr.request_focus()
+                self._send_json({"ok": True})
             elif self.path.startswith("/api/open_ext_folder"):
                 try:
                     ext_path = export_extension_files()
@@ -2495,10 +3665,39 @@ def start_local_bridge(mgr):
                     if u:
                         with mgr.lock:
                             mgr.pending_parse_url = u
-                    cb = getattr(mgr, "_focus_cb", None)
-                    if cb:
-                        cb()
+                    mgr.request_focus()
                     self._send_json({"ok": True})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/smart_submit"):
+                try:
+                    u = (payload.get("url") or "").strip()
+                    self._send_json(mgr.smart_submit(u))
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/smart_add"):
+                try:
+                    u = (payload.get("url") or "").strip()
+                    force_direct = bool(payload.get("force_direct"))
+                    if not u:
+                        raise ValueError("链接为空")
+                    target = mgr.classify_target(u, allow_probe=True)
+                    if force_direct and target["mode"] == "media_page" and re.match(r"^(?:https?|ftps?)://", target["url"], re.I):
+                        sp_u = urllib.parse.urlsplit(target["url"])
+                        host_u = (sp_u.hostname or "").lower()
+                        if not any(host_u == h or host_u.endswith("." + h) for h in KNOWN_MEDIA_HOSTS):
+                            fn = _filename_from_headers_or_url(None, target["url"])
+                            target = {"mode": "direct_file", "url": target["url"], "filename": fn, "title": fn, "size": 0, "label": "直链"}
+                    if target["mode"] in ("magnet", "torrent", "direct_file"):
+                        tid, title, label = mgr.add_aria2_task(target)
+                        mgr.toast(f"⚡ 已开始直接下载：{title}", "success")
+                        mgr.request_focus()
+                        self._send_json({"ok": True, "mode": "direct_started", "task_id": tid, "title": title, "label": label})
+                    else:
+                        with mgr.lock:
+                            mgr.pending_parse_url = target["url"]
+                        mgr.request_focus()
+                        self._send_json({"ok": True, "mode": "open_parse", "url": target["url"]})
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
             elif self.path.startswith("/api/parse"):
@@ -2517,9 +3716,14 @@ def start_local_bridge(mgr):
             elif self.path.startswith("/api/settings"):
                 try:
                     with mgr.lock:
-                        if "batch_subfolder" in payload:
-                            mgr.settings["batch_subfolder"] = bool(payload["batch_subfolder"])
+                        for k in DEFAULT_SETTINGS:
+                            if k in payload:
+                                mgr.settings[k] = payload[k]
+                        mc = int(mgr.settings.get("max_concurrent", 2))
+                        mgr.settings["max_concurrent"] = 0 if mc <= 0 else min(5, mc)
                         save_json(SETTINGS_FILE, mgr.settings)
+                    mgr.aria2.sync_seeding_policy()
+                    mgr.schedule()
                     self._send_json({"ok": True, "settings": mgr.settings})
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
@@ -2533,7 +3737,8 @@ def start_local_bridge(mgr):
                     dash_audio_url = payload.get("dash_audio_url") or ""
                     batch_index = int(payload.get("batch_index") or 0)
                     batch_subfolder = payload.get("batch_subfolder") if "batch_subfolder" in payload else None
-                    if url:
+                    from_ext = bool(payload.get("title") or direct_url or dash_video_url) and not payload.get("from_compose")
+                    if url and from_ext:
                         if url not in mgr.parsed:
                             mgr.parsed[url] = {
                                 "url": url,
@@ -2553,664 +3758,168 @@ def start_local_bridge(mgr):
                         dash_video_url=dash_video_url,
                         dash_audio_url=dash_audio_url,
                     )
-                    mgr.toast(f"收到浏览器插件下载任务：{payload.get('title') or url}", "info")
+                    if from_ext:
+                        mgr.toast(f"收到浏览器插件下载任务：{payload.get('title') or url}", "info")
                     self._send_json({"ok": True, "task_id": tid})
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/add_torrents"):
+                try:
+                    paths = payload.get("paths") or []
+                    titles = []
+                    for p in paths:
+                        if p and os.path.isfile(p):
+                            _, t_name, _ = mgr.add_aria2_task({
+                                "mode": "torrent",
+                                "url": os.path.abspath(p),
+                                "title": os.path.splitext(os.path.basename(p))[0] or "BT任务",
+                                "label": "BT种子",
+                            })
+                            titles.append(t_name)
+                    self._send_json({"ok": True, "count": len(titles), "titles": titles})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/batch_add"):
+                try:
+                    text = payload.get("text") or ""
+                    preset = payload.get("preset") or "best"
+                    self._send_json(mgr.batch_add_tasks(text, preset))
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/task_action"):
+                try:
+                    act = payload.get("action") or ""
+                    tid = payload.get("id") or ""
+                    if act == "pause":
+                        mgr.pause(tid)
+                    elif act == "resume":
+                        mgr.resume(tid)
+                    elif act == "cancel":
+                        mgr.cancel(tid)
+                    elif act == "pause_all":
+                        mgr.pause_all()
+                    elif act == "resume_all":
+                        mgr.resume_all()
+                    self._send_json({"ok": True})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/history_action"):
+                try:
+                    act = payload.get("action") or ""
+                    if act == "delete":
+                        do_delete_history(mgr, payload.get("id") or "", bool(payload.get("delete_file")))
+                    elif act == "clear":
+                        with mgr.lock:
+                            mgr.history = []
+                            mgr._save_history()
+                    elif act == "open_file":
+                        p = payload.get("path") or ""
+                        if p and os.path.exists(p):
+                            os.startfile(p)
+                    elif act == "open_folder":
+                        do_open_folder(mgr, payload.get("path") or "")
+                    self._send_json({"ok": True})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/open_url"):
+                try:
+                    u = (payload.get("url") or "").strip()
+                    if re.match(r"^https?://", u, re.I):
+                        import webbrowser
+                        webbrowser.open(u)
+                    self._send_json({"ok": True})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/read_text_file"):
+                try:
+                    p = (payload.get("path") or "").strip()
+                    txt = ""
+                    if p and os.path.isfile(p):
+                        with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                            txt = f.read()
+                    self._send_json({"ok": True, "text": txt})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/dismiss_clip"):
+                mgr.dismiss_clip()
+                self._send_json({"ok": True})
+            elif self.path.startswith("/api/ytdlp_update"):
+                self._send_json(mgr.update_ytdlp_core())
+            elif self.path.startswith("/api/ytdlp_reset"):
+                self._send_json(mgr.reset_ytdlp_core())
+            elif self.path.startswith("/api/trackers_update"):
+                self._send_json(mgr.aria2.update_trackers())
+            elif self.path.startswith("/api/install_extension"):
+                self._send_json(do_install_extension(payload.get("mode") or "auto"))
+            elif self.path.startswith("/api/shutdown"):
+                self._send_json({"ok": True})
+                def _stop():
+                    time.sleep(0.15)
+                    mgr.aria2.shutdown()
+                    mgr.shutdown_dy_headless()
+                    if server_ref:
+                        try:
+                            server_ref[0].shutdown()
+                        except Exception:
+                            pass
+                    os._exit(0)
+                threading.Thread(target=_stop, daemon=True).start()
             else:
                 self._send_json({"ok": False, "error": "Unknown endpoint"}, 404)
 
-    def serve():
-        for _ in range(10):
-            try:
-                srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
-                srv.serve_forever()
-                return
-            except Exception:
-                time.sleep(0.3)
-
-    threading.Thread(target=serve, daemon=True).start()
-
-
-# ---------------- 单实例互斥锁 ----------------
-_SINGLE_MUTEX = None
-
-
-def _acquire_single_instance():
-    """获取单实例 Win32 互斥锁；若已在运行则唤醒已有窗口并返回 False"""
-    global _SINGLE_MUTEX
-    if os.name != "nt":
-        return True
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.windll.kernel32
-        k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
-        k32.CreateMutexW.restype = wintypes.HANDLE
-        h = k32.CreateMutexW(None, False, "Local\\WZDownloader_SingleInstance_v1")
-        if not h:
-            return True
-        if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-            k32.CloseHandle(h)
-            try:
-                req = urllib.request.Request(f"http://127.0.0.1:{LOCAL_PORT}/api/focus", data=b"{}", method="POST")
-                urllib.request.urlopen(req, timeout=1.5).read()
-            except Exception:
-                pass
-            try:
-                u32 = ctypes.windll.user32
-                hwnd = u32.FindWindowW(None, "WZ下载器")
-                if hwnd:
-                    u32.ShowWindow(wintypes.HWND(hwnd), 9)  # SW_RESTORE
-                    u32.SetForegroundWindow(wintypes.HWND(hwnd))
-            except Exception:
-                pass
-            return False
-        _SINGLE_MUTEX = h
-        return True
-    except Exception:
-        return True
-
-
-def _release_single_instance():
-    global _SINGLE_MUTEX
-    if _SINGLE_MUTEX:
+    for _ in range(15):
         try:
-            import ctypes
-            ctypes.windll.kernel32.CloseHandle(_SINGLE_MUTEX)
-        except Exception:
-            pass
-        _SINGLE_MUTEX = None
-
-
-# ---------------- 暴露给前端的 API ----------------
-class Api:
-    def __init__(self, mgr):
-        self._m = mgr
-        self._window = None
-        self._maximized = False
-        self._tray = None
-        self._tray_hinted = False
-
-    def setup_tray(self):
-        """在 WinForms UI 线程创建原生系统托盘图标与右键菜单"""
-        if self._tray is not None or not self._window:
+            srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
+            server_ref.append(srv)
+            srv.serve_forever()
             return
-        try:
-            import clr
-            clr.AddReference("System.Windows.Forms")
-            clr.AddReference("System.Drawing")
-            import System
-            import System.Windows.Forms as WF
-            import System.Drawing as Drawing
-
-            native = self._window.native
-
-            def _init():
-                if self._tray is not None:
-                    return
-                ni = WF.NotifyIcon()
-                ico = os.path.join(BASE_DIR, "app.ico")
-                try:
-                    ni.Icon = Drawing.Icon(ico) if os.path.isfile(ico) else native.Icon
-                except Exception:
-                    ni.Icon = Drawing.SystemIcons.Application
-                ni.Text = "WZ下载器"
-                menu = WF.ContextMenuStrip()
-
-                it_show = WF.ToolStripMenuItem("打开 WZ下载器")
-                it_show.Click += lambda s, e: self.win_show_focus()
-                it_resume = WF.ToolStripMenuItem("全部开始")
-                it_resume.Click += lambda s, e: threading.Thread(target=self._m.resume_all, daemon=True).start()
-                it_pause = WF.ToolStripMenuItem("全部暂停")
-                it_pause.Click += lambda s, e: threading.Thread(target=self._m.pause_all, daemon=True).start()
-                it_quit = WF.ToolStripMenuItem("退出程序")
-                it_quit.Click += lambda s, e: threading.Thread(target=self.win_quit, daemon=True).start()
-
-                menu.Items.Add(it_show)
-                menu.Items.Add(WF.ToolStripSeparator())
-                menu.Items.Add(it_resume)
-                menu.Items.Add(it_pause)
-                menu.Items.Add(WF.ToolStripSeparator())
-                menu.Items.Add(it_quit)
-                ni.ContextMenuStrip = menu
-                ni.DoubleClick += lambda s, e: self.win_show_focus()
-                ni.Visible = True
-                self._tray = ni
-
-            if native.InvokeRequired:
-                native.Invoke(System.Action(_init))
-            else:
-                _init()
         except Exception:
-            pass
-
-    def _dispose_tray(self):
-        if not self._tray or not self._window:
-            return
-        try:
-            import System
-            native = self._window.native
-            ni, self._tray = self._tray, None
-
-            def _kill():
-                try:
-                    ni.Visible = False
-                    ni.Dispose()
-                except Exception:
-                    pass
-
-            if native.InvokeRequired:
-                native.Invoke(System.Action(_kill))
-            else:
-                _kill()
-        except Exception:
-            pass
-
-    def notify_desktop(self, title, text):
-        """通过托盘气泡发送 Windows 桌面通知"""
-        if not self._tray or not self._window:
-            return
-        try:
-            import System
-            import System.Windows.Forms as WF
-            native = self._window.native
-            ni = self._tray
-
-            def _show():
-                try:
-                    if ni and ni.Visible:
-                        ni.ShowBalloonTip(3500, str(title)[:60], str(text)[:180], WF.ToolTipIcon.Info)
-                except Exception:
-                    pass
-
-            if native.InvokeRequired:
-                native.Invoke(System.Action(_show))
-            else:
-                _show()
-        except Exception:
-            pass
-
-    def win_show_focus(self):
-        """从托盘或最小化状态恢复窗口并置顶聚焦"""
-        if not self._window:
-            return
-        try:
-            self._window.show()
-        except Exception:
-            pass
-        try:
-            import ctypes
-            from ctypes import wintypes
-            hwnd = self._get_hwnd()
-            if hwnd:
-                u32 = ctypes.windll.user32
-                if u32.IsIconic(wintypes.HWND(hwnd)):
-                    u32.ShowWindow(wintypes.HWND(hwnd), 9)  # SW_RESTORE
-                u32.SetForegroundWindow(wintypes.HWND(hwnd))
-        except Exception:
-            pass
-
-    def save_win_bounds(self):
-        """将当前窗口逻辑坐标、尺寸与最大化状态写入 settings.json"""
-        try:
-            hwnd = self._get_hwnd()
-            if not hwnd:
-                return
-            import ctypes
-            from ctypes import wintypes
-            u32 = ctypes.windll.user32
-            h = wintypes.HWND(hwnd)
-            if u32.IsIconic(h) or not u32.IsWindowVisible(h):
-                return
-            rc = wintypes.RECT()
-            if not u32.GetWindowRect(h, ctypes.byref(rc)):
-                return
-            try:
-                scale = (u32.GetDpiForWindow(h) or 96) / 96.0
-            except Exception:
-                scale = 1.0
-            w = max(MIN_WIN_SIZE[0], int(round((rc.right - rc.left) / scale)))
-            h_px = max(MIN_WIN_SIZE[1], int(round((rc.bottom - rc.top) / scale)))
-            x = int(round(rc.left / scale))
-            y = int(round(rc.top / scale))
-            with self._m.lock:
-                prev = dict(self._m.settings.get("win_bounds") or {})
-                if self._maximized:
-                    prev["maximized"] = True
-                else:
-                    prev = {"x": x, "y": y, "w": w, "h": h_px, "maximized": False}
-                self._m.settings["win_bounds"] = prev
-                save_json(SETTINGS_FILE, self._m.settings)
-        except Exception:
-            pass
-
-    def _on_closing(self):
-        self.save_win_bounds()
-        self._dispose_tray()
-
-    def win_minimize(self):
-        if self._window:
-            self._window.minimize()
-
-    def win_toggle_maximize(self):
-        if not self._window:
-            return False
-        if not self._maximized:
-            # 最大化前先记住还原尺寸
-            self.save_win_bounds()
-            self._window.maximize()
-            self._maximized = True
-        else:
-            self._window.restore()
-            self._maximized = False
-        self.save_win_bounds()
-        return self._maximized
-
-    def win_close(self):
-        self.save_win_bounds()
-        if self._m.settings.get("close_to_tray") and self._tray is not None:
-            if self._window:
-                self._window.hide()
-            if not self._tray_hinted:
-                self._tray_hinted = True
-                self.notify_desktop("WZ下载器 已最小化到托盘", "任务将继续在后台下载，双击右下角图标可恢复窗口")
-            return
-        self.win_quit()
-
-    def win_quit(self):
-        self.save_win_bounds()
-        self._dispose_tray()
-        if self._m._dy_win:
-            try:
-                self._m._dy_win.destroy()
-            except Exception:
-                pass
-        if self._window:
-            self._window.destroy()
-
-    def _get_hwnd(self):
-        """获取主窗口的 Win32 句柄（优先读 native.Handle，回退按进程+标题枚举）"""
-        if getattr(self, "_hwnd", None):
-            return self._hwnd
-        try:
-            h = self._window.native.Handle.ToInt64()
-            if h:
-                self._hwnd = int(h)
-                return self._hwnd
-        except Exception:
-            pass
-        import ctypes
-        from ctypes import wintypes
-        u32 = ctypes.windll.user32
-        pid, title, found = os.getpid(), (self._window.title if self._window else ""), []
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def _cb(h, _):
-            p = wintypes.DWORD()
-            u32.GetWindowThreadProcessId(wintypes.HWND(h), ctypes.byref(p))
-            if p.value == pid and u32.IsWindowVisible(wintypes.HWND(h)):
-                n = u32.GetWindowTextLengthW(wintypes.HWND(h))
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u32.GetWindowTextW(wintypes.HWND(h), buf, n + 1)
-                if buf.value == title:
-                    found.append(int(h))
-                    return False
-            return True
-
-        u32.EnumWindows(_cb, 0)
-        self._hwnd = found[0] if found else None
-        return self._hwnd
-
-    def win_start_resize(self, edge):
-        """无边框窗口自由缩放：前端在边缘按下鼠标后调用，后台线程跟随鼠标实时调整窗口大小，
-        直到松开主键。edge 为 t / b / l / r / tl / tr / bl / br 的组合。"""
-        if self._maximized or getattr(self, "_resizing", False):
-            return
-        try:
-            hwnd = self._get_hwnd()
-        except Exception:
-            hwnd = None
-        if not hwnd:
-            return
-        self._resizing = True
-        threading.Thread(target=self._resize_loop, args=(hwnd, str(edge)), daemon=True).start()
-
-    def _resize_loop(self, hwnd, edge):
-        import ctypes
-        from ctypes import wintypes
-        u32 = ctypes.windll.user32
-        h = wintypes.HWND(hwnd)
-        try:
-            rc, pt = wintypes.RECT(), wintypes.POINT()
-            if not u32.GetWindowRect(h, ctypes.byref(rc)):
-                return
-            if not u32.GetCursorPos(ctypes.byref(pt)):
-                return
-            x0, y0 = pt.x, pt.y
-            L, T, R, B = rc.left, rc.top, rc.right, rc.bottom
-            try:
-                scale = (u32.GetDpiForWindow(h) or 96) / 96.0
-            except Exception:
-                scale = 1.0
-            min_w, min_h = int(MIN_WIN_SIZE[0] * scale), int(MIN_WIN_SIZE[1] * scale)
-            vk = 0x02 if u32.GetSystemMetrics(23) else 0x01  # 兼容左右键互换
-            last = None
-            while u32.GetAsyncKeyState(vk) & 0x8000:
-                if not u32.GetCursorPos(ctypes.byref(pt)):
-                    break
-                dx, dy = pt.x - x0, pt.y - y0
-                l, t, r, b = L, T, R, B
-                if "l" in edge:
-                    l = min(L + dx, R - min_w)
-                if "r" in edge:
-                    r = max(R + dx, L + min_w)
-                if "t" in edge:
-                    t = min(T + dy, B - min_h)
-                if "b" in edge:
-                    b = max(B + dy, T + min_h)
-                cur = (l, t, r, b)
-                if cur != last:
-                    # SWP_NOZORDER | SWP_NOACTIVATE
-                    u32.SetWindowPos(h, wintypes.HWND(0), int(l), int(t), int(r - l), int(b - t), 0x0004 | 0x0010)
-                    last = cur
-                time.sleep(0.008)
-        except Exception:
-            pass
-        finally:
-            self._resizing = False
-            self.save_win_bounds()
-
-    def get_app_info(self):
-        return {
-            "name": "WZ下载器",
-            "version": APP_VERSION,
-            "updated": APP_UPDATED,
-            "author": APP_AUTHOR,
-            "author_url": APP_AUTHOR_URL,
-            "repo_url": APP_REPO_URL,
-            "releases_url": APP_RELEASES_URL,
-            "ytdlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
-            "ytdlp_override": YTDLP_USING_OVERRIDE,
-            "data_dir": DATA_DIR,
-            "maximized": self._maximized,
-        }
-
-    def open_url(self, url):
-        """用系统默认浏览器安全打开外部 http/https 链接"""
-        u = (url or "").strip()
-        if not re.match(r"^https?://", u, re.I):
-            return False
-        import webbrowser
-        webbrowser.open(u)
-        return True
-
-    def get_settings(self):
-        return self._m.settings
-
-    def save_settings(self, s):
-        with self._m.lock:
-            self._m.settings.update({k: s[k] for k in DEFAULT_SETTINGS if k in s})
-            mc = int(self._m.settings["max_concurrent"])
-            self._m.settings["max_concurrent"] = 0 if mc <= 0 else min(5, mc)
-            save_json(SETTINGS_FILE, self._m.settings)
-        self._m.schedule()
-        return self._m.settings
-
-    def choose_dir(self):
-        r = self._window.create_file_dialog(webview.FOLDER_DIALOG,
-                                            directory=self._m.settings["save_dir"])
-        return r[0] if r else ""
-
-    def choose_cookie_file(self):
-        cur = self._m.settings.get("cookie_file") or ""
-        init_dir = os.path.dirname(cur) if cur and os.path.isdir(os.path.dirname(cur)) else os.path.expanduser("~")
-        r = self._window.create_file_dialog(
-            webview.OPEN_DIALOG, directory=init_dir,
-            file_types=("Cookies 文件 (*.txt)", "所有文件 (*.*)"),
-        )
-        return r[0] if r else ""
-
-    def import_urls_file(self):
-        r = self._window.create_file_dialog(
-            webview.OPEN_DIALOG, directory=self._m.settings["save_dir"],
-            file_types=("文本文件 (*.txt)", "所有文件 (*.*)"),
-        )
-        if not r:
-            return ""
-        try:
-            with open(r[0], "r", encoding="utf-8", errors="ignore") as f:
-                return f.read()
-        except Exception:
-            return ""
-
-    def batch_add_tasks(self, text, preset="best"):
-        return self._m.batch_add_tasks(text, preset)
-
-    def dismiss_clip(self):
-        self._m.dismiss_clip()
-
-    def update_ytdlp_core(self):
-        return self._m.update_ytdlp_core()
-
-    def reset_ytdlp_core(self):
-        return self._m.reset_ytdlp_core()
-
-    def restart_app(self):
-        """释放单实例锁并重启应用（用于应用新下载的 yt-dlp 内核）"""
-        self.save_win_bounds()
-        _release_single_instance()
-        cmd = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
-        subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(cmd[0])))
-        self.win_quit()
-
-    def paste(self):
-        try:
-            return get_clipboard_text().strip()
-        except Exception:
-            return ""
-
-    def parse(self, url):
-        try:
-            d = dict(self._m.parse(url.strip()))
-            d.pop("_dy_streams", None)
-            return {"ok": True, "data": d}
-        except Exception as e:
-            return {"ok": False, "error": clean_error(e)}
-
-    def add_task(self, url, value, label):
-        return self._m.add_task(url, value, label)
-
-    def state(self):
-        return self._m.state()
-
-    def pause(self, tid): self._m.pause(tid)
-    def resume(self, tid): self._m.resume(tid)
-    def cancel(self, tid): self._m.cancel(tid)
-    def pause_all(self): self._m.pause_all()
-    def resume_all(self): self._m.resume_all()
-
-    def open_file(self, path):
-        if path and os.path.exists(path):
-            os.startfile(path)
-            return True
-        return False
-
-    def open_folder(self, path):
-        if path and os.path.isfile(path):
-            subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
-        else:
-            d = path if path and os.path.isdir(path) else self._m.settings["save_dir"]
-            os.makedirs(d, exist_ok=True)
-            os.startfile(d)
-
-    def delete_history(self, hid, delete_file=False):
-        with self._m.lock:
-            for h in list(self._m.history):
-                if h["id"] == hid:
-                    self._m.history.remove(h)
-                    if delete_file and h.get("path") and os.path.exists(h["path"]):
-                        try:
-                            os.remove(h["path"])
-                        except OSError:
-                            pass
-            self._m._save_history()
-
-    def clear_history(self):
-        with self._m.lock:
-            self._m.history = []
-            self._m._save_history()
-
-    def get_extension_info(self):
-        path = export_extension_files()
-        bname, _ = find_browser_exe()
-        return {"path": path, "browser": bname or "Edge / Chrome"}
-
-    def install_extension(self, mode="auto"):
-        """一键置入浏览器插件：
-        - export: 导出并复制插件文件夹路径 + 打开资源管理器 + 弹出扩展页面指引
-        - launch: 直接用 --load-extension 启动挂载好插件的浏览器窗口
-        """
-        ext_path = export_extension_files()
-        # 将插件目录复制到剪贴板，方便用户在加载已解压扩展时直接 Ctrl+V
-        try:
-            subprocess.run(["clip"], input=ext_path.encode("utf-16le"), check=False,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
-        except Exception:
-            pass
-        bname, bexe = find_browser_exe()
-        if mode == "folder":
-            os.startfile(ext_path)
-            return {"ok": True, "path": ext_path, "msg": "已打开插件目录并将路径复制到剪贴板"}
-        if mode == "userscript":
-            script_url = f"http://127.0.0.1:{LOCAL_PORT}/wzdownloader.user.js"
-            if bexe:
-                subprocess.Popen([bexe, script_url])
-            else:
-                os.startfile(script_url)
-            return {"ok": True, "path": ext_path, "msg": "已在浏览器打开油猴脚本安装页！安装后即可关闭 Edge 开发人员模式，彻底告别弹窗！"}
-        if mode == "scriptcat":
-            store_url = "https://microsoftedge.microsoft.com/addons/detail/scriptcat/liilgpjgabokdklappibcjfablkpcekh"
-            if bexe:
-                subprocess.Popen([bexe, store_url])
-            else:
-                os.startfile(store_url)
-            return {"ok": True, "path": ext_path, "msg": "已打开微软官方商店（脚本猫 ScriptCat），安装后无需开启开发人员模式！"}
-        if mode == "launch" and bexe:
-            profile_dir = os.path.join(DATA_DIR, "browser-profile")
-            os.makedirs(profile_dir, exist_ok=True)
-            subprocess.Popen([
-                bexe,
-                f"--user-data-dir={profile_dir}",
-                f"--load-extension={ext_path}",
-                "--no-first-run",
-                "https://www.douyin.com"
-            ])
-            return {"ok": True, "path": ext_path, "msg": f"已启动挂载好独立插件的 {bname} 浏览器！"}
-        # 默认：复制扩展管理页地址到剪贴板 + 打开本地向导页 + 在资源管理器中直接高亮选中 browser-extension 文件夹方便拖拽
-        bname, bexe = find_browser_exe()
-        ext_page_url = _browser_ext_page_url(bname)
-        try:
-            subprocess.run(["clip"], input=ext_page_url.encode("utf-16le"), check=False,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
-        except Exception:
-            pass
-        guide_url = f"http://127.0.0.1:{LOCAL_PORT}/install-extension"
-        if bexe:
-            subprocess.Popen([bexe, guide_url])
-        else:
-            os.startfile(guide_url)
-        subprocess.Popen(f'explorer /select,"{os.path.normpath(ext_path)}"')
-        return {"ok": True, "path": ext_path, "msg": f"已打开安装向导并复制 {ext_page_url}：在浏览器按 Ctrl+L → Ctrl+V 回车进扩展页，直接拖入高亮的文件夹即可！"}
+            time.sleep(0.3)
 
 
-def _restore_win_kwargs(settings):
-    """读取上次保存的窗口位置与大小，并校验仍在当前可见屏幕范围内"""
-    kw = {"width": 1080, "height": 760, "maximized": False}
-    wb = settings.get("win_bounds")
-    if not isinstance(wb, dict):
-        return kw
-    try:
-        w = int(wb.get("w") or 1080)
-        h = int(wb.get("h") or 760)
-        if MIN_WIN_SIZE[0] <= w <= 3840 and MIN_WIN_SIZE[1] <= h <= 2160:
-            kw["width"], kw["height"] = w, h
-        if "x" in wb and "y" in wb and wb["x"] is not None and wb["y"] is not None:
-            x, y = int(wb["x"]), int(wb["y"])
-            if os.name == "nt":
-                import ctypes
-                u32 = ctypes.windll.user32
-                vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
-                vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
-                if vw > 0 and vh > 0 and (vx - w + 120 <= x <= vx + vw - 120) and (vy <= y <= vy + vh - 80):
-                    kw["x"], kw["y"] = x, y
-            else:
-                kw["x"], kw["y"] = x, y
-        kw["maximized"] = bool(wb.get("maximized", False))
-    except Exception:
-        pass
-    return kw
-
-
-def _register_url_protocol():
-    """在 HKCU\\Software\\Classes\\wzdownloader 注册自定义唤醒协议（无需管理员权限），
-    允许浏览器插件在桌面端关闭时一键自动拉起 WZ下载器。"""
-    if os.name != "nt":
+def _start_parent_watchdog(parent_pid, mgr):
+    if not parent_pid or parent_pid <= 0:
         return
-    try:
-        import winreg
-        if getattr(sys, "frozen", False):
-            exe = os.path.abspath(sys.executable)
-            cmd = f'"{exe}" "%1"'
-            icon = f'"{exe}",0'
-        else:
-            py = os.path.abspath(sys.executable)
-            pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
-            launcher = pyw if os.path.isfile(pyw) else py
-            script = os.path.abspath(__file__)
-            cmd = f'"{launcher}" "{script}" "%1"'
-            ico = os.path.join(os.path.dirname(script), "app.ico")
-            icon = f'"{ico}",0' if os.path.isfile(ico) else f'"{launcher}",0'
 
-        base = r"Software\Classes\wzdownloader"
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base) as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "URL:WZDownloader Protocol")
-            winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + r"\DefaultIcon") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, icon)
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + r"\shell\open\command") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, cmd)
-    except Exception:
-        pass
+    def _watch():
+        if os.name == "nt":
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            SYNCHRONIZE = 0x00100000
+            h = k32.OpenProcess(SYNCHRONIZE, False, int(parent_pid))
+            if h:
+                k32.WaitForSingleObject(h, 0xFFFFFFFF)
+                k32.CloseHandle(h)
+        else:
+            while True:
+                try:
+                    os.kill(int(parent_pid), 0)
+                    time.sleep(1.5)
+                except OSError:
+                    break
+        mgr.aria2.shutdown()
+        mgr.shutdown_dy_headless()
+        os._exit(0)
+
+    threading.Thread(target=_watch, daemon=True).start()
 
 
 def main():
-    if not _acquire_single_instance():
-        return
+    parent_pid = 0
+    for i, a in enumerate(sys.argv):
+        if a == "--parent-pid" and i + 1 < len(sys.argv):
+            try:
+                parent_pid = int(sys.argv[i + 1])
+            except ValueError:
+                pass
+    export_extension_files()
+    mgr = Manager()
+    _start_parent_watchdog(parent_pid, mgr)
     try:
-        _register_url_protocol()
-        export_extension_files()
-        mgr = Manager()
-        api = Api(mgr)
-        mgr._notify_cb = api.notify_desktop
-        mgr._focus_cb = api.win_show_focus
-        start_local_bridge(mgr)
-        ico = os.path.join(BASE_DIR, "app.ico")
-        if os.path.isfile(ico):
-            webview._state["icon"] = ico
-        wkw = _restore_win_kwargs(mgr.settings)
-        api._maximized = wkw["maximized"]
-        window = webview.create_window(
-            "WZ下载器", os.path.join(BASE_DIR, "ui", "index.html"), js_api=api,
-            min_size=MIN_WIN_SIZE, background_color="#0d0f15",
-            frameless=True, easy_drag=False, shadow=True, **wkw,
-        )
-        api._window = window
-        window.events.shown += api.setup_tray
-        window.events.closing += api._on_closing
-        webview.start(debug="--debug" in sys.argv)
+        run_daemon_server(mgr)
     finally:
-        _release_single_instance()
+        mgr.aria2.shutdown()
+        mgr.shutdown_dy_headless()
 
 
 if __name__ == "__main__":

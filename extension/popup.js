@@ -8,6 +8,8 @@ let currentVideo = null;
 let selectedVal = null;
 let desktopOnline = false;
 let batchSubfolderOn = true;
+let extThemeMode = "dark";
+let extSeedColor = "indigo";
 
 function fmtSize(n) {
   if (!n) return "";
@@ -21,37 +23,79 @@ function esc(s) {
 }
 function showMsg(text, isErr = false) {
   const el = $("#msg");
-  el.style.color = isErr ? "#ff5c7a" : "#2ecc8f";
+  el.style.color = isErr ? "var(--md-err)" : "var(--md-ok)";
   el.textContent = text;
 }
 
+function applyM3Theme() {
+  const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const effTheme = extThemeMode === "system" ? (sysDark ? "dark" : "light") : (extThemeMode === "light" ? "light" : "dark");
+  document.documentElement.setAttribute("data-theme", effTheme);
+  document.documentElement.setAttribute("data-seed", extSeedColor || "indigo");
+}
+
 function renderExtSettings() {
+  applyM3Theme();
   const sw = $("#ext-batch-sub");
   if (sw) {
     sw.classList.toggle("on", batchSubfolderOn);
     sw.setAttribute("aria-checked", String(batchSubfolderOn));
   }
+  document.querySelectorAll("#ext-theme-mode .seg-btn").forEach(b => {
+    b.classList.toggle("on", b.dataset.mode === extThemeMode);
+  });
+  document.querySelectorAll("#ext-seed-color .swatch").forEach(b => {
+    const active = b.dataset.seed === extSeedColor;
+    b.classList.toggle("on", active);
+    b.textContent = active ? "✓" : "";
+  });
+}
+
+function syncSettingsToDesktop(patch) {
+  if (!desktopOnline) return;
+  fetch(`${DESKTOP_API}/api/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch)
+  }).catch(() => {});
 }
 
 async function initExtSettings() {
-  const st = await chrome.storage.local.get({ batchSubfolder: true });
+  const st = await chrome.storage.local.get({ batchSubfolder: true, themeMode: "dark", seedColor: "indigo" });
   batchSubfolderOn = st.batchSubfolder !== false;
+  extThemeMode = st.themeMode || "dark";
+  extSeedColor = st.seedColor || "indigo";
   renderExtSettings();
+
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyM3Theme);
+  }
+
   const sw = $("#ext-batch-sub");
   if (sw) {
     sw.onclick = async () => {
       batchSubfolderOn = !batchSubfolderOn;
       renderExtSettings();
       await chrome.storage.local.set({ batchSubfolder: batchSubfolderOn });
-      if (desktopOnline) {
-        fetch(`${DESKTOP_API}/api/settings`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batch_subfolder: batchSubfolderOn })
-        }).catch(() => {});
-      }
+      syncSettingsToDesktop({ batch_subfolder: batchSubfolderOn });
     };
   }
+  document.querySelectorAll("#ext-theme-mode .seg-btn").forEach(b => {
+    b.onclick = async () => {
+      extThemeMode = b.dataset.mode;
+      renderExtSettings();
+      await chrome.storage.local.set({ themeMode: extThemeMode });
+      syncSettingsToDesktop({ theme_mode: extThemeMode });
+    };
+  });
+  document.querySelectorAll("#ext-seed-color .swatch").forEach(b => {
+    b.onclick = async () => {
+      extSeedColor = b.dataset.seed;
+      renderExtSettings();
+      await chrome.storage.local.set({ seedColor: extSeedColor });
+      syncSettingsToDesktop({ seed_color: extSeedColor });
+    };
+  });
 }
 
 // 切换标签页
@@ -72,9 +116,13 @@ async function checkDesktop() {
     desktopOnline = r.ok;
     if (r.ok) {
       const data = await r.json().catch(() => null);
-      if (data && data.settings && typeof data.settings.batch_subfolder === "boolean") {
-        batchSubfolderOn = data.settings.batch_subfolder;
-        chrome.storage.local.set({ batchSubfolder: batchSubfolderOn });
+      if (data && data.settings) {
+        const s = data.settings;
+        const patch = {};
+        if (typeof s.batch_subfolder === "boolean") { batchSubfolderOn = s.batch_subfolder; patch.batchSubfolder = batchSubfolderOn; }
+        if (s.theme_mode) { extThemeMode = s.theme_mode; patch.themeMode = extThemeMode; }
+        if (s.seed_color) { extSeedColor = s.seed_color; patch.seedColor = extSeedColor; }
+        chrome.storage.local.set(patch);
         renderExtSettings();
       }
     }
@@ -392,8 +440,8 @@ function renderVideoBox() {
       ? `<span class="badge desk">桌面端</span>`
       : `<span class="badge direct">直下</span>`;
     return `<button class="q-item ${o.value === selectedVal ? "sel" : ""}" data-v="${esc(o.value)}">
-      <b><span>${esc(o.label)}</span>${badge}</b>
-      <span>${esc(o.sub)}${sz}</span>
+      <b><span>${o.value === selectedVal ? "✓ " : ""}${esc(o.label)}</span>${badge}</b>
+      <span class="q-sub">${esc(o.sub)}${sz}</span>
     </button>`;
   }).join("");
 
@@ -672,12 +720,42 @@ async function refreshCurrentTabVideo(isManualClick = false) {
   }
 }
 
-// 手动粘贴链接解析（支持 X/Twitter 推文链接、抖音口令、B站、YouTube 等）
+// 手动粘贴链接下载或解析（支持磁力 magnet:、迅雷链、任意直链文件、X/Twitter、抖音口令、B站、YouTube 等）
+function isDirectOrMagnetUrl(s) {
+  const u = String(s || "").trim();
+  if (/^(?:magnet:\?|thunder:\/\/|flashget:\/\/|qqdl:\/\/|ftps?:\/\/)/i.test(u)) return true;
+  try {
+    const p = new URL(u).pathname.toLowerCase();
+    if (/\.(?:glb|gltf|obj|stl|fbx|blend|svg|png|jpe?g|webp|gif|bmp|ico|tiff?|avif|zip|7z|rar|tar|gz|tgz|bz2|xz|zst|iso|img|dmg|exe|msi|apk|deb|rpm|pdf|docx?|xlsx?|pptx?|epub|csv|ttf|otf|woff2?|onnx|safetensors|gguf|bin|torrent)$/i.test(p)) return true;
+  } catch (e) {}
+  return false;
+}
+
+$("#manual-url").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("#btn-manual").click();
+});
+
 $("#btn-manual").onclick = async () => {
   const raw = $("#manual-url").value.trim();
   if (!raw) { showMsg("请先粘贴链接", true); return; }
-  const m = raw.match(/https?:\/\/[^\s\u4e00-\u9fff"'<>]+/);
+  const m = raw.match(/(?:magnet:\?xt=urn:[^\s"'<>，。！？、）】\]]+|(?:thunder|flashget|qqdl):\/\/[A-Za-z0-9+/=%&_=-]+\/?|(?:https?|ftps?):\/\/[^\s\u4e00-\u9fff"'<>]+)/i);
   const url = m ? m[0].replace(/[，。！？、,.;!)）】]+$/, "") : raw;
+
+  // 0. 磁力链接、迅雷专用链或静态文件直链：直接唤起桌面端 aria2 高速引擎开始下载
+  if (isDirectOrMagnetUrl(url)) {
+    showMsg(desktopOnline ? "⚡ 正在发送至桌面端高速下载..." : "🚀 正在自动拉起 WZ下载器 并开始下载...");
+    chrome.runtime.sendMessage({ type: "VD_SMART_DESKTOP_ADD", url, forceDirect: false }, (res) => {
+      if (res && res.ok) {
+        $("#manual-url").value = "";
+        showMsg(res.msg || "⚡ 已在桌面端开始下载！");
+        renderRecords();
+      } else {
+        showMsg((res && res.error) || "发送至桌面端失败", true);
+      }
+    });
+    return;
+  }
+
   showMsg("正在解析链接...");
 
   // 1. 优先独立秒解 X (Twitter) 推文视频与原图
@@ -764,16 +842,43 @@ $("#btn-manual").onclick = async () => {
     } catch (e) {}
   }
 
-  showMsg("🚀 正在自动拉起桌面端解析该链接...");
-  chrome.runtime.sendMessage({ type: "VD_OPEN_DESKTOP_PARSE", url }, (res) => {
+  showMsg("🚀 正在自动拉起桌面端处理该链接...");
+  chrome.runtime.sendMessage({ type: "VD_SMART_DESKTOP_ADD", url, forceDirect: false }, (res) => {
     if (res && res.ok) {
-      showMsg(res.msg || "✅ 已拉起桌面端并开始解析！");
+      if (res.mode === "direct_started") $("#manual-url").value = "";
+      showMsg(res.msg || "✅ 已移交桌面端处理！");
+      renderRecords();
     } else {
       showMsg("桌面端未响应，正在打开网页进行自动嗅探...");
-      chrome.tabs.create({ url });
+      if (/^https?:\/\//i.test(url)) chrome.tabs.create({ url });
     }
   });
 };
+
+function m3ProgressHTML(pct, isActive, uid) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  if (!isActive) {
+    return `<div class="wavy-wrap"><div class="bar-flat"><i style="width:${clamped}%"></i></div></div>`;
+  }
+  // M3 Expressive LinearWavyProgressIndicator: animated sine wave active portion + flat track + stop dot
+  const cid = "wc_" + String(uid || "").replace(/[^a-zA-Z0-9_]/g, "");
+  let d = "M 0 6";
+  for (let x = 0; x <= 400; x += 10) {
+    const y = (x / 10) % 2 === 0 ? 2.2 : 9.8;
+    d += ` Q ${x + 5} ${y}, ${x + 10} 6`;
+  }
+  const remStart = Math.min(356, Math.round(clamped * 3.6) + 8);
+  return `<div class="wavy-wrap">
+    <svg viewBox="0 0 360 12" preserveAspectRatio="none">
+      <defs><clipPath id="${cid}"><rect x="0" y="0" width="${Math.max(6, clamped * 3.6)}" height="12"/></clipPath></defs>
+      ${remStart < 354 ? `<line x1="${remStart}" y1="6" x2="354" y2="6" stroke="var(--md-surf-highest)" stroke-width="4" stroke-linecap="round"/>` : ""}
+      <circle cx="356" cy="6" r="2.2" fill="var(--md-primary)"/>
+      <g clip-path="url(#${cid})">
+        <path class="wave-anim" d="${d}" fill="none" stroke="var(--md-primary)" stroke-width="3.6" stroke-linecap="round"/>
+      </g>
+    </svg>
+  </div>`;
+}
 
 async function renderRecords() {
   const st = await chrome.storage.local.get({ history: [] });
@@ -812,7 +917,7 @@ async function renderRecords() {
         <span class="rec-title" title="${esc(r.title)}">${esc(r.title)}</span>
         <span class="badge ${r.mode === "desktop" ? "desk" : "direct"}">${esc(r.label)}</span>
       </div>
-      <div class="bar"><i style="width:${pct}%"></i></div>
+      ${m3ProgressHTML(pct, r.status === "downloading", r.id)}
       <div class="rec-foot">
         <span>${stMap[r.status] || r.status} ${r.total ? `· ${fmtSize(r.downloaded || 0)} / ${fmtSize(r.total)}` : ""}</span>
         <div class="ops">${ops}</div>

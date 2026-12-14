@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WZ下载器 - 网页悬浮一键下载 (抖音无水印 / B站 / YouTube)
 // @namespace    https://github.com/W1zard-7/WZDownloader
-// @version      1.0.0
+// @version      2.0.0
 // @description  在抖音、B站、YouTube等视频网页右下角显示「下载此视频」悬浮按钮，支持画质选择、无水印直链下载及发送至桌面端合并4K。安装于微软商店版篡改猴/脚本猫后可关闭Edge开发人员模式，彻底告别“关闭开发人员模式下的扩展”弹窗！
 // @author       W1zard
 // @match        *://*.douyin.com/*
@@ -439,43 +439,48 @@
     shadowRoot.innerHTML = `
       <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        .wrap { position: relative; display: none; flex-direction: column; align-items: flex-end; gap: 8px; }
+        .wrap { position: relative; display: none; flex-direction: column; align-items: flex-end; gap: 10px; }
         .wrap.show { display: flex; }
         .fab {
-          display: inline-flex; align-items: center; gap: 8px;
-          height: 40px; padding: 0 15px; border-radius: 20px;
-          background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #ec4899 100%);
-          color: #fff; font-size: 13px; font-weight: 600;
-          border: 1px solid rgba(255,255,255,.22);
-          box-shadow: 0 8px 24px rgba(99,102,241,.45);
-          cursor: pointer; user-select: none; transition: transform .15s, box-shadow .15s;
+          display: inline-flex; align-items: center; gap: 9px;
+          height: 46px; padding: 0 18px; border-radius: 16px;
+          background: #3B4279; color: #DFE0FF;
+          font-size: 13.5px; font-weight: 700;
+          border: 1px solid rgba(189,194,255,.28);
+          box-shadow: 0 8px 24px rgba(18,19,24,.45);
+          cursor: pointer; user-select: none;
+          transition: border-radius .24s cubic-bezier(.34,1.38,.64,1), transform .15s, background-color .15s;
         }
-        .fab:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(99,102,241,.6); }
-        .fab svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2.2; }
-        .badge { background: rgba(0,0,0,.28); padding: 2px 7px; border-radius: 10px; font-size: 11px; }
+        .fab:hover { background: #49518F; transform: translateY(-1px); }
+        .fab:active { border-radius: 999px; transform: scale(.96); }
+        .fab svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2.2; }
+        .badge { background: #BDC2FF; color: #242B61; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
         .panel {
-          width: 310px; background: rgba(16, 18, 27, 0.96); backdrop-filter: blur(16px);
-          border: 1px solid rgba(255,255,255,.12); border-radius: 14px;
-          padding: 13px; color: #f3f4f6; box-shadow: 0 16px 40px rgba(0,0,0,.6);
-          display: none; flex-direction: column; gap: 9px;
+          width: 320px; background: #1E1F26;
+          border: 1px solid #45464F; border-radius: 24px;
+          padding: 16px; color: #E3E1E9; box-shadow: 0 18px 42px rgba(0,0,0,.55);
+          display: none; flex-direction: column; gap: 10px;
         }
         .panel.open { display: flex; }
         .p-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-        .p-title { font-size: 12.5px; font-weight: 600; color: #fff; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-        .p-close { background: none; border: none; color: #9ca3af; cursor: pointer; font-size: 16px; padding: 2px 6px; }
-        .p-sub { font-size: 11px; color: #9ca3af; }
-        .q-list { display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto; }
+        .p-title { font-size: 13px; font-weight: 700; color: #E3E1E9; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .p-close { background: #282A31; border: none; color: #C6C5D0; cursor: pointer; font-size: 13px; width: 28px; height: 28px; border-radius: 999px; }
+        .p-close:hover { background: #33343C; color: #fff; }
+        .p-sub { font-size: 11.5px; color: #C6C5D0; }
+        .q-list { display: flex; flex-direction: column; gap: 7px; max-height: 220px; overflow-y: auto; }
         .q-btn {
           display: flex; align-items: center; justify-content: space-between;
-          width: 100%; padding: 8px 11px; border-radius: 9px;
-          background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.09);
-          color: #f3f4f6; font-size: 12px; cursor: pointer; text-align: left; transition: .14s;
+          width: 100%; padding: 10px 14px; border-radius: 16px;
+          background: #282A31; border: 1.5px solid transparent;
+          color: #E3E1E9; font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left;
+          transition: border-radius .22s cubic-bezier(.34,1.38,.64,1), background-color .15s, transform .14s;
         }
-        .q-btn:hover { background: rgba(99,102,241,.28); border-color: #818cf8; }
-        .q-btn.desk { background: rgba(16,185,129,.12); border-color: rgba(16,185,129,.35); color: #a7f3d0; }
-        .q-btn.desk:hover { background: rgba(16,185,129,.25); }
-        .q-tag { font-size: 11px; color: #a5b4fc; font-weight: 600; flex-shrink: 0; margin-left: 6px; }
-        .toast { font-size: 11.5px; color: #34d399; text-align: center; display: none; padding-top: 2px; }
+        .q-btn:hover { background: #3B4279; color: #DFE0FF; }
+        .q-btn:active { border-radius: 10px; transform: scale(.98); }
+        .q-btn.desk { background: #24332C; border-color: rgba(131,217,150,.3); color: #C8F5D4; }
+        .q-btn.desk:hover { background: #2E453A; }
+        .q-tag { font-size: 11px; color: #BDC2FF; font-weight: 700; flex-shrink: 0; margin-left: 6px; }
+        .toast { font-size: 12px; font-weight: 600; color: #83D996; text-align: center; display: none; padding-top: 2px; }
         .toast.show { display: block; }
       </style>
       <div class="wrap" id="wrap">

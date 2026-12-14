@@ -413,6 +413,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "VD_SMART_DESKTOP_ADD") {
+    (async () => {
+      try {
+        const r = await sendSmartToDesktop(msg.url, !!msg.forceDirect);
+        sendResponse(r);
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e.message || e) });
+      }
+    })();
+    return true;
+  }
+
   if (msg.type === "VD_START_DOWNLOAD") {
     const runTask = async () => {
       try {
@@ -474,3 +486,72 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
+
+// 智能移交链接到桌面端（磁力/迅雷链/文件直链直接入队开下；视频网页链接拉起解析选画质）
+async function sendSmartToDesktop(rawUrl, forceDirect = false) {
+  const targetUrl = String(rawUrl || "").trim();
+  if (!targetUrl) return { ok: false, error: "未识别到有效链接" };
+  let online = await checkDesktopOnline();
+  if (!online) online = await wakeDesktopAndWait(25000);
+  if (!online) {
+    return { ok: false, error: "未能自动拉起桌面端，请先手动打开一次 WZDownloader.exe（启动一次后即自动支持一键唤起）" };
+  }
+  const resp = await fetch(`${DESKTOP_API}/api/smart_add`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: targetUrl, force_direct: !!forceDirect })
+  }).then(r => r.json());
+  if (!resp || !resp.ok) {
+    return { ok: false, error: (resp && resp.error) || "桌面端处理失败" };
+  }
+  if (resp.mode === "direct_started") {
+    await addRecord({
+      id: "desk_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      title: resp.title || targetUrl,
+      label: resp.label || "直链/BT",
+      mode: "desktop",
+      status: "desktop_queued",
+      createdAt: Date.now()
+    });
+    return { ok: true, mode: "direct_started", title: resp.title, msg: `⚡ 已在桌面端开始下载：${resp.title}` };
+  }
+  return { ok: true, mode: "open_parse", msg: "✅ 已拉起桌面端并填入链接解析！" };
+}
+
+// 注册浏览器右键快捷菜单（链接 / 图片媒体 / 选中的磁力或直链文本）
+function setupContextMenus() {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "wz_dl_link",
+      title: "⚡ 使用 WZ下载器 下载此链接",
+      contexts: ["link"]
+    });
+    chrome.contextMenus.create({
+      id: "wz_dl_media",
+      title: "⚡ 使用 WZ下载器 下载此文件/媒体",
+      contexts: ["image", "video", "audio"]
+    });
+    chrome.contextMenus.create({
+      id: "wz_dl_selection",
+      title: "⚡ 使用 WZ下载器 下载选中的磁力/链接",
+      contexts: ["selection"]
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(() => setupContextMenus());
+chrome.runtime.onStartup.addListener(() => setupContextMenus());
+setupContextMenus();
+
+if (chrome.contextMenus && chrome.contextMenus.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info) => {
+    if (info.menuItemId === "wz_dl_link" && info.linkUrl) {
+      sendSmartToDesktop(info.linkUrl, false).catch(() => {});
+    } else if (info.menuItemId === "wz_dl_media" && info.srcUrl) {
+      sendSmartToDesktop(info.srcUrl, true).catch(() => {});
+    } else if (info.menuItemId === "wz_dl_selection" && info.selectionText) {
+      sendSmartToDesktop(info.selectionText, false).catch(() => {});
+    }
+  });
+}

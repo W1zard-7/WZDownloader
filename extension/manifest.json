@@ -1,15 +1,16 @@
 {
   "manifest_version": 3,
   "name": "WZ下载器 Pro (独立版 + 桌面增强)",
-  "version": "1.0.0",
-  "description": "一键嗅探并下载抖音无水印、B站、YouTube 等网页视频。可完全独立运行，也可联动桌面端实现 4K 音画合并。",
+  "version": "2.0.0",
+  "description": "一键嗅探抖音无水印、B站、YouTube、IG、X 视频与原图，支持网页右键一键调用桌面端高速下载任意直链文件与磁力链接 (Magnet)。",
   "permissions": [
     "downloads",
     "storage",
     "activeTab",
     "tabs",
     "scripting",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"
