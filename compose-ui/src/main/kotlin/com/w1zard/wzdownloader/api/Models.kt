@@ -13,7 +13,17 @@ data class WinBounds(
 
 @Serializable
 data class AppSettings(
+    val capture_enabled: Boolean = false,
+    val capture_min_mb: Int = 5,
+    val capture_exclude: String = "",
+    val limit_kib: Int = 0,
+    val auto_classify: Boolean = false,
+    val check_updates: Boolean = true,
+    val check_ytdlp_updates: Boolean = true,
     val save_dir: String = "",
+    val use_last_dir: Boolean = false,
+    val last_download_dir: String = "",
+    val favorite_dirs: List<String> = emptyList(),
     val proxy_mode: String = "auto",
     val proxy_custom: String = "http://127.0.0.1:7890",
     val max_concurrent: Int = 2,
@@ -50,6 +60,8 @@ data class TaskItem(
     val speed: Double = 0.0,
     val eta: Long? = null,
     val error: String = "",
+    val error_stage: String = "",
+    val estimate_size: Long = 0,
     val phase: String = "",
     val out_dir: String = ""
 )
@@ -65,6 +77,10 @@ data class HistoryItem(
     val path: String = "",
     val size: Long = 0L,
     val finished_at: Double = 0.0,
+    val subtitle_warning: String = "",
+    val can_supplement: Boolean = false,
+    val source_path: String = "",
+    val subtitle_retry_at: Double = 0.0,
     val exists: Boolean = false
 )
 
@@ -89,15 +105,26 @@ data class ClipItem(
 )
 
 @Serializable
+data class MagnetPreview(val id: String, val connections: Int, val elapsed: Int, val limit: Int)
+
+@Serializable
 data class StateResp(
     val ok: Boolean = false,
     val tasks: List<TaskItem> = emptyList(),
     val history: List<HistoryItem> = emptyList(),
+    val history_revision: String = "",
+    val history_changed: Boolean = true,
     val toasts: List<ToastItem> = emptyList(),
     val notifications: List<NotifItem> = emptyList(),
     val pending_clip: ClipItem? = null,
     val pending_parse_url: String = "",
+    val parse_urls: List<String> = emptyList(),
+    val event_id: String = "",
+    val magnet_preview: MagnetPreview? = null,
     val focus_seq: Int = 0,
+    val completed_seq: Int = 0,
+    val cancel_seq: Int = 0,
+    val importing: Int = 0,
     val settings: AppSettings? = null
 )
 
@@ -121,11 +148,21 @@ data class ParsedMedia(
     val uploader: String = "",
     val duration: Double = 0.0,
     val extractor: String = "",
-    val options: List<MediaOption> = emptyList()
+    val options: List<MediaOption> = emptyList(),
+    val playlist_url: String = "",
+    val playlist_known: Boolean = false
 )
 
 @Serializable
+data class SelectionItem(val index: Int, val title: String, val size: Long = 0L)
+
+@Serializable
 data class SmartSubmitResp(
+    val duplicate: ExistingDownload? = null,
+    val token: String = "",
+    val items: List<SelectionItem> = emptyList(),
+    val current_index: Int = 0,
+    val preselected: List<Int> = emptyList(),
     val ok: Boolean = false,
     val mode: String = "",
     val kind: String = "",
@@ -139,16 +176,21 @@ data class SmartSubmitResp(
 @Serializable
 data class AppInfo(
     val name: String = "WZ下载器",
-    val version: String = "2.0.0",
-    val updated: String = "2026-12-15",
+    val version: String = "3.0.0",
+    val updated: String = "2026-12-20",
     val author: String = "W1zard",
     val author_url: String = "https://github.com/W1zard-7",
     val repo_url: String = "https://github.com/W1zard-7/WZDownloader",
     val releases_url: String = "https://github.com/W1zard-7/WZDownloader/releases",
     val ytdlp_version: String = "",
+    val ejs_version: String = "",
+    val js_runtime: String = "",
     val ytdlp_override: Boolean = false,
     val aria2_version: String = "",
     val tracker_count: Int = 0,
+    val tracker_configured: Int = 0,
+    val tracker_planned: Int = 0,
+    val tracker_running: Boolean = false,
     val data_dir: String = "",
     val ext_path: String = "",
     val ext_browser: String = "Edge / Chrome"
@@ -162,6 +204,7 @@ data class AppInfoResp(
 
 @Serializable
 data class GenericResp(
+    val duplicate: ExistingDownload? = null,
     val ok: Boolean = false,
     val msg: String = "",
     val error: String = "",
@@ -169,6 +212,7 @@ data class GenericResp(
     val titles: List<String> = emptyList(),
     val version: String = "",
     val updated: Boolean = false,
+    val update_available: Boolean = false,
     val need_restart: Boolean = false,
     val removed: Boolean = false,
     val text: String = "",
@@ -181,3 +225,22 @@ data class SettingsWrapResp(
     val settings: AppSettings? = null,
     val error: String = ""
 )
+
+@Serializable
+data class ExistingDownload(
+    val id: String, val title: String = "", val status: String,
+    val path: String = "", val location: String = ""
+)
+
+@Serializable
+data class DiskReport(
+    val ok: Boolean = false, val error: String = "", val free: Long = 0,
+    val required: Long = 0, val reserved: Long = 0, val unknown: Boolean = true,
+    val insufficient: Boolean = false
+)
+
+@Serializable
+data class ComponentCheck(val title: String, val version: String = "", val state: String = "unknown")
+
+@Serializable
+data class CheckReport(val ok: Boolean = false, val checks: List<ComponentCheck> = emptyList())

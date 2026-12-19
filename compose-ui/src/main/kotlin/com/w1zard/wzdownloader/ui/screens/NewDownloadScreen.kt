@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +34,7 @@ import com.w1zard.wzdownloader.ui.components.*
 import com.w1zard.wzdownloader.viewmodel.AppViewModel
 import com.w1zard.wzdownloader.viewmodel.NavPage
 import com.w1zard.wzdownloader.window.NativeWin32
+import com.w1zard.wzdownloader.window.downloadDropTarget
 import kotlinx.coroutines.launch
 import java.awt.Frame
 
@@ -41,6 +45,10 @@ fun NewDownloadScreen(
     awtFrame: Frame?
 ) {
     val scrollState = rememberScrollState()
+    val inputFocus = remember { FocusRequester() }
+    var dragging by remember { mutableStateOf(false) }
+    val magnet = vm.magnetPreview
+    val magnetError = vm.magnetError
     val isDirectHint = remember(vm.urlInput) { vm.looksLikeDirectInput(vm.urlInput) }
 
     Column(
@@ -49,11 +57,18 @@ fun NewDownloadScreen(
             .verticalScroll(scrollState)
             .padding(horizontal = 28.dp, vertical = 18.dp)
     ) {
-        PageHeader(
-            title = "新建下载",
-            subtitle = "支持 抖音 / B站 / YouTube / X / IG 视频与原图 · 磁力链接 (Magnet) / BT种子 / 迅雷链 / 任意文件直链粘贴即下",
-            stacked = true
-        )
+        var showFormats by remember { mutableStateOf(false) }
+        PageHeader(title = "新建下载", subtitle = "", actions = {
+            TextButton(onClick = { showFormats = !showFormats }) {
+                Text(if (showFormats) "收起说明" else "支持哪些链接")
+                Icon(if (showFormats) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(18.dp))
+            }
+        })
+        AnimatedVisibility(showFormats) {
+            Text("支持 B 站、YouTube（含 Shorts）、抖音、X 和 Instagram 的视频或图片，以及磁力链接、BT 种子、迅雷链接和文件直链。多条链接可用 TXT 导入。",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 16.dp))
+        }
 
         // Material 3 Expressive 大圆角输入操作容器
         Surface(
@@ -73,16 +88,23 @@ fun NewDownloadScreen(
                 ) {
                     OutlinedTextField(
                         value = vm.urlInput,
-                        onValueChange = { vm.urlInput = it },
+                        colors = if (dragging) OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.primary,
+                            focusedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .4f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .4f)
+                        ) else OutlinedTextFieldDefaults.colors(),
+                        onValueChange = vm::editUrl,
+                        readOnly = magnet != null,
                         singleLine = true,
                         shape = RoundedCornerShape(999.dp),
                         leadingIcon = {
                             Icon(Icons.Rounded.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
+                            if (magnet == null) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
                                 if (vm.urlInput.isNotEmpty()) {
-                                    IconButton(onClick = { vm.urlInput = "" }, modifier = Modifier.size(34.dp)) {
+                                    IconButton(onClick = { vm.editUrl("") }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Rounded.Clear, contentDescription = "清空", modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -93,13 +115,24 @@ fun NewDownloadScreen(
                         },
                         placeholder = {
                             Text(
-                                "粘贴 视频链接 / 磁力 magnet: / 迅雷链 / 文件直链 (.glb·.svg·.zip等)，回车即下",
+                                if (dragging) "松开鼠标填入链接" else "粘贴或拖入链接，按回车开始",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(inputFocus)
+                            .downloadDropTarget(hover = { dragging = it }) { drop ->
+                                if (drop.files.isNotEmpty()) {
+                                    vm.acceptDrop(drop.files, "")
+                                    true
+                                } else {
+                                    val filled = vm.fillDroppedLinks(drop.links)
+                                    if (filled && drop.links.size == 1) inputFocus.requestFocus()
+                                    filled
+                                }
+                            }
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter)) {
                                     vm.submitUrl()
@@ -108,13 +141,32 @@ fun NewDownloadScreen(
                             }
                     )
 
-                    ExpressivePrimaryButton(
-                        text = if (vm.isParsing) (if (isDirectHint) "启动中" else "识别中") else (if (isDirectHint) "立即下载" else "解析 / 直下"),
-                        icon = if (isDirectHint) Icons.Rounded.Download else Icons.Rounded.TravelExplore,
-                        loading = vm.isParsing,
-                        height = 50.dp,
-                        onClick = { vm.submitUrl() }
-                    )
+                    if (magnet != null) {
+                        ExpressiveTonalButton(
+                            text = if (vm.cancellingMagnet) "取消中" else "取消获取",
+                            icon = Icons.Rounded.Close,
+                            height = 50.dp,
+                            onClick = vm::cancelMagnet
+                        )
+                    } else {
+                        ExpressivePrimaryButton(
+                            text = when {
+                                vm.isParsing -> "解析中"
+                                magnetError != null -> "重新获取"
+                                isDirectHint && !vm.urlInput.contains("magnet:", true) &&
+                                    !vm.urlInput.contains(".torrent", true) -> "立即下载"
+                                else -> "解析 / 直下"
+                            },
+                            icon = when {
+                                magnetError != null -> Icons.Rounded.Refresh
+                                isDirectHint -> Icons.Rounded.Download
+                                else -> Icons.Rounded.TravelExplore
+                            },
+                            loading = vm.isParsing,
+                            height = 50.dp,
+                            onClick = { vm.submitUrl() }
+                        )
+                    }
                 }
 
                 Row(
@@ -140,57 +192,32 @@ fun NewDownloadScreen(
                         text = "批量多行导入",
                         icon = Icons.Rounded.PlaylistAdd,
                         height = 38.dp,
-                        onClick = { vm.showBatchDialog = true }
+                        onClick = { vm.batchDraft = ""; vm.showBatchDialog = true }
                     )
                 }
             }
         }
 
-        // 剪贴板自动监测提示横幅
-        val clip = vm.pendingClip
-        AnimatedVisibility(visible = clip != null && clip.url.isNotBlank()) {
-            if (clip != null) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primary
-                        ) {
-                            Text(
-                                "剪贴板链接",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
-                        }
-                        Text(
-                            text = clip.url,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ExpressivePrimaryButton(
-                            text = if (clip.direct) "立即下载" else "立即解析",
-                            height = 34.dp,
-                            onClick = { vm.acceptClipBanner() }
-                        )
-                        TextButton(onClick = { vm.dismissClipBanner() }) {
-                            Text("忽略", color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
-                    }
-                }
+        val hint = when {
+            magnet != null -> {
+                val phase = if (magnet.connections == 0) "正在查找磁力节点" else "正在获取文件清单"
+                "$phase · 已连接 " + magnet.connections + " 个节点 · " + magnet.elapsed + " / " + magnet.limit + " 秒"
             }
+            magnetError != null -> magnetError
+            vm.isParsing -> "正在解析链接或获取文件清单，请稍候…"
+            vm.waitingLinks > 0 -> "还有 " + vm.waitingLinks + " 条链接等待解析。开始下载或清空当前链接后自动继续。"
+            else -> "拖到输入框自动填写，拖到窗口其他位置直接解析。"
         }
+        Text(
+            hint,
+            style = MaterialTheme.typography.bodySmall,
+            color = when {
+                magnetError != null -> MaterialTheme.colorScheme.error
+                magnet != null -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(top = 8.dp, start = 6.dp)
+        )
 
         // 解析结果画质与多图预览大卡片
         val media = vm.parsedMedia
@@ -198,6 +225,7 @@ fun NewDownloadScreen(
             if (media != null) {
                 ParsedMediaPreviewCard(
                     media = media,
+                    awtFrame = awtFrame,
                     vm = vm,
                     modifier = Modifier.padding(top = 16.dp)
                 )
@@ -226,7 +254,7 @@ fun NewDownloadScreen(
             EmptyStateCard(icon = Icons.Rounded.DownloadDone, text = "当前没有进行中的任务，粘贴任意链接即可开始下载")
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                vm.tasks.take(4).forEach { t ->
+                vm.newestTasksFirst.take(4).forEach { t ->
                     key(t.id) {
                         ExpressiveTaskCard(
                             task = t,
@@ -257,10 +285,11 @@ fun NewDownloadScreen(
 @Composable
 private fun ParsedMediaPreviewCard(
     media: ParsedMedia,
+    awtFrame: Frame?,
     vm: AppViewModel,
     modifier: Modifier = Modifier
 ) {
-    val slides = remember(media) { vm.getSlideOptions(media) }
+    val slides = remember(media, vm.selectedQuality) { vm.previewSlides(media) }
     val selOpt = media.options.find { it.value == vm.selectedQuality } ?: media.options.firstOrNull()
     val activeSlide = if (slides.isNotEmpty()) {
         val found = slides.indexOfFirst { it.value == vm.selectedQuality }
@@ -291,7 +320,7 @@ private fun ParsedMediaPreviewCard(
                         onOpenLightbox = { vm.showLightbox = true },
                         modifier = Modifier.fillMaxWidth().height(210.dp)
                     )
-                    PreviewMetaSelector(media = media, slides = slides, selOpt = selOpt, vm = vm)
+                    PreviewMetaSelector(media, slides, selOpt, vm, awtFrame)
                 }
             } else {
                 Row(
@@ -310,7 +339,7 @@ private fun ParsedMediaPreviewCard(
                         modifier = Modifier.width(290.dp).height(220.dp)
                     )
                     Box(modifier = Modifier.weight(1f)) {
-                        PreviewMetaSelector(media = media, slides = slides, selOpt = selOpt, vm = vm)
+                        PreviewMetaSelector(media, slides, selOpt, vm, awtFrame)
                     }
                 }
             }
@@ -405,7 +434,8 @@ private fun PreviewMetaSelector(
     media: ParsedMedia,
     slides: List<MediaOption>,
     selOpt: MediaOption?,
-    vm: AppViewModel
+    vm: AppViewModel,
+    awtFrame: Frame?
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -417,7 +447,9 @@ private fun PreviewMetaSelector(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (media.uploader.isNotBlank()) {
-                Text("@${media.uploader}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("@${media.uploader}", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             }
             if (media.extractor.isNotBlank()) {
                 Surface(
@@ -432,10 +464,28 @@ private fun PreviewMetaSelector(
                     )
                 }
             }
+            if (media.playlist_known || vm.playlist != null) {
+                FilledTonalButton(
+                    onClick = vm::openPlaylist,
+                    enabled = !vm.loadingPlaylist,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    if (vm.loadingPlaylist) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(5.dp))
+                    val count = vm.playlist?.items?.size
+                    Text(if (count == null) "播放列表" else "播放列表 · $count 集",
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
         }
 
         Text(
-            "选择下载画质 / 媒体（点击不同图集项可实时切换左侧缩略图）",
+            if (slides.size > 1) "选择下载画质 / 媒体（点击不同图集项可实时切换左侧缩略图）" else "选择下载画质 / 媒体",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -468,7 +518,7 @@ private fun PreviewMetaSelector(
                     ),
                     modifier = Modifier.clickable(interactionSource = interactionSource, indication = LocalIndication.current) {
                         vm.selectedQuality = opt.value
-                        val sIdx = slides.indexOfFirst { it.value == opt.value }
+                        val sIdx = vm.getSlideOptions(media).indexOfFirst { it.value == opt.value }
                         if (sIdx >= 0) vm.previewSlideIdx = sIdx
                     }
                 ) {
@@ -512,26 +562,17 @@ private fun PreviewMetaSelector(
             }
         }
 
+        MediaExportOptions(vm)
+        val disk = rememberStorage(vm, selOpt?.size ?: 0L, vm.selectedQuality,
+            vm.transcode && vm.selectedQuality.startsWith("v:"),
+            vm.selectedQuality.startsWith("v:") && (vm.clipStart.isNotBlank() || vm.clipEnd.isNotBlank()))
         Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            val savePreview = if (vm.selectedQuality == "img:all" && vm.settings.batch_subfolder && slides.size > 1) {
-                val safeFolder = media.title.replace(Regex("[\\\\/:*?\"<>|\\r\\n]+"), "_").take(32)
-                "保存至：${vm.settings.save_dir}\\$safeFolder\\ (P1~P${slides.size})"
-            } else {
-                "保存至：${vm.settings.save_dir}"
-            }
-            Text(
-                text = savePreview,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 12.dp)
-            )
+            DownloadDestination(vm, media, slides.size, awtFrame, Modifier.weight(1f).padding(end = 12.dp))
 
             val dlText = when {
                 selOpt?.value == "img:all" -> "一键批量下载全部"
@@ -542,17 +583,21 @@ private fun PreviewMetaSelector(
             ExpressivePrimaryButton(
                 text = dlText,
                 icon = Icons.Rounded.Download,
+                loading = vm.addingTask,
+                enabled = disk?.blocked != true && !vm.addingTask && vm.selectedQuality.isNotBlank(),
                 onClick = { vm.startSelectedParsedDownload() }
             )
         }
+        SpaceLine(disk)
     }
 }
 
 @Composable
 private fun MediaLightboxDialog(vm: AppViewModel) {
     val media = vm.parsedMedia ?: return
-    val slides = vm.getSlideOptions(media)
-    val active = if (slides.isNotEmpty()) slides[vm.previewSlideIdx.coerceIn(0, slides.lastIndex)] else null
+    val slides = vm.previewSlides(media)
+    val active = slides.firstOrNull { it.value == vm.selectedQuality }
+        ?: slides.getOrNull(vm.previewSlideIdx) ?: slides.firstOrNull()
     val imgUrl = (active?.let { if (it.kind == "image" && it.direct_url.isNotBlank()) it.direct_url else it.thumbnail })
         ?.ifBlank { media.thumbnail } ?: media.thumbnail
 
@@ -619,8 +664,9 @@ private fun BatchImportDialog(
     vm: AppViewModel,
     awtFrame: Frame?
 ) {
-    var batchText by remember { mutableStateOf("") }
+    var batchText by remember { mutableStateOf(vm.batchDraft) }
     var preset by remember { mutableStateOf("best") }
+    val disk = rememberStorage(vm, 0L, "batch")
     var menuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -636,16 +682,16 @@ private fun BatchImportDialog(
         shape = RoundedCornerShape(28.dp),
         title = { Text("批量导入下载链接", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.width(520.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(520.dp).verticalScroll(rememberScrollState())) {
                 Text(
-                    "每行粘贴一条链接（支持混合粘贴文件直链 .glb/.svg/.zip、磁力链接 magnet:、迅雷链，以及抖音/B站/YouTube/X/IG 视频链接）：",
+                    "每行粘贴一条链接。已存在的相同任务将跳过，解析失败项会留在任务列表。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = batchText,
                     onValueChange = { batchText = it },
-                    minLines = 6,
+                    minLines = 4,
                     maxLines = 9,
                     shape = RoundedCornerShape(18.dp),
                     placeholder = {
@@ -701,11 +747,14 @@ private fun BatchImportDialog(
                         }
                     )
                 }
+                DownloadDestination(vm, null, 0, awtFrame, Modifier.fillMaxWidth(), choice = "batch")
+                SpaceLine(disk, batch = true)
             }
         },
         confirmButton = {
             ExpressivePrimaryButton(
                 text = "全部加入队列",
+                enabled = disk?.blocked != true && batchText.isNotBlank(),
                 icon = Icons.Rounded.Download,
                 height = 40.dp,
                 onClick = { vm.submitBatch(batchText, preset) }

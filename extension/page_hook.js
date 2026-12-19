@@ -7,18 +7,17 @@
     if (oldUs) oldUs.remove();
   } catch (e) {}
 
-  if (window.__vd_hook_ver === 7) {
+  if (window.__vd_hook_ver === 8) {
     if (typeof window.__vd_force_scan === "function") window.__vd_force_scan();
     return;
   }
-  window.__vd_hook_ver = 7;
+  window.__vd_hook_ver = 8;
 
   const RES_NAMES = {
     4320: "8K", 2160: "4K", 1440: "2K", 1080: "1080P",
     720: "720P", 640: "640P", 576: "576P", 540: "540P", 480: "480P", 360: "360P", 240: "240P"
   };
 
-  let lastPayload = null;
   let lastEmitKey = "";
 
   // 抖音视频全量缓存
@@ -36,12 +35,14 @@
   const igFetchingCodes = new Set();
 
   function emit(payload, force) {
-    if (!payload || (!payload.options?.length && !payload.needsXSyndication && !payload.needsIgBackend)) return;
+    if (!payload || (!payload.options?.length && !payload.needsXSyndication && !payload.needsIgBackend && !payload.needsYouTubeParse)) return;
     const firstUrl = (payload.options && payload.options[0] && payload.options[0].url) || "";
     const key = `${payload.site || ""}|${payload.igCode || payload.igPk || payload.tweetId || payload.awemeId || payload.bvid || payload.videoId || payload.url}|${payload.hasVideo ? 1 : 0}|${payload.options ? payload.options.length : 0}|${firstUrl}`;
-    lastPayload = payload;
-    if (!force && key === lastEmitKey) return;
-    lastEmitKey = key;
+    const signature = payload.videoId
+      ? key + "|" + payload.title + "|" + payload.options.map(o => o.value + (o.desktopOnly ? "" : "*")).join(",")
+      : key;
+    if (!force && signature === lastEmitKey) return;
+    lastEmitKey = signature;
     window.postMessage({ __vd_ext: true, type: "VD_VIDEO_DETECTED", payload }, "*");
   }
 
@@ -333,7 +334,7 @@
     let thumb = "";
     let duration = 0;
 
-    for (const m of (mediaList || [])) {
+    for (const [pos, m] of (mediaList || []).entries()) {
       if (!m || typeof m !== "object") continue;
       const mThumb = m.media_url_https || m.media_url || "";
       if (mThumb && !thumb) thumb = mThumb;
@@ -361,8 +362,9 @@
           const dimTxt = (w && h) ? `${w}×${h}` : "MP4 直链";
           const brTxt = br ? ` · ${Math.round(br / 1000)}kbps` : "";
           videoOptions.push({
-            value: `v:${shortSide || br || 720}`,
-            label: `🎬 ${label}`,
+            value: "v:" + (shortSide || Math.floor(br / 1000) || 720) + (mediaList.length > 1 ? "_p" + (pos + 1) : ""),
+            label: "🎬 " + (mediaList.length > 1 ? "P" + (pos + 1) + " · " : "") + label,
+            thumbnail: mThumb,
             sub: `${dimTxt}${brTxt}`,
             size: estSize,
             url: v.url,
@@ -1764,6 +1766,7 @@
   const biliCache = new Map();
 
   async function scanPage(force = false) {
+    if (!force && document.hidden) return null;
     const host = location.hostname;
 
     // (A) 抖音
@@ -2174,62 +2177,12 @@
       }
     }
 
-    // (E) YouTube
-    if (host.includes("youtube.com") && (location.pathname === "/watch" || location.pathname.startsWith("/shorts/"))) {
-      try {
-        const urlVid = new URLSearchParams(location.search).get("v")
-          || (location.pathname.match(/\/shorts\/([0-9A-Za-z_-]{11})/) || [])[1];
-        const player = document.getElementById("movie_player");
-        let pr = null;
-        if (player && typeof player.getPlayerResponse === "function") {
-          pr = player.getPlayerResponse();
-        }
-        if (!pr || (urlVid && pr.videoDetails && pr.videoDetails.videoId !== urlVid)) {
-          pr = window.ytInitialPlayerResponse;
-        }
-        const vd = pr && pr.videoDetails;
-        if (vd && vd.videoId && (!urlVid || vd.videoId === urlVid)) {
-          const fmts = ((pr.streamingData && pr.streamingData.formats) || []).filter(f => f.url && f.height);
-          const options = fmts.sort((a, b) => (b.height || 0) - (a.height || 0)).map(f => ({
-            value: "v:" + f.height,
-            label: RES_NAMES[f.height] || (f.height + "P"),
-            sub: `${f.width}×${f.height} · ${f.fps || 30}fps (直链)`,
-            size: +(f.contentLength || 0),
-            url: f.url,
-            ext: "mp4",
-            kind: "video"
-          }));
-          const adaptiveHeights = [...new Set(((pr.streamingData && pr.streamingData.adaptiveFormats) || []).map(f => f.height).filter(Boolean))].sort((a, b) => b - a);
-          for (const h of adaptiveHeights) {
-            if (!options.some(o => o.value === "v:" + h)) {
-              options.push({
-                value: "v:" + h,
-                label: RES_NAMES[h] || (h + "P"),
-                sub: `${h}p · 需桌面端合并音画`,
-                size: 0,
-                url: "",
-                desktopOnly: true,
-                ext: "mp4",
-                kind: "video"
-              });
-            }
-          }
-          options.sort((a, b) => parseInt(b.value.slice(2)) - parseInt(a.value.slice(2)));
-          const thumbs = (vd.thumbnail && vd.thumbnail.thumbnails) || [];
-          const payload = {
-            site: "YouTube",
-            videoId: vd.videoId,
-            url: `https://www.youtube.com/watch?v=${vd.videoId}`,
-            title: vd.title || document.title,
-            uploader: vd.author || "",
-            thumbnail: thumbs.length ? thumbs[thumbs.length - 1].url : "",
-            duration: +(vd.lengthSeconds || 0),
-            options
-          };
-          emit(payload, force);
-          return payload;
-        }
-      } catch (e) {}
+    // (E) The Shorts player survives navigation. Only publish the current ID.
+    const yt = window.__wzYouTube?.target(location.href);
+    if (yt) {
+      const payload = window.__wzYouTube.scan(yt, RES_NAMES);
+      emit(payload, force);
+      return payload;
     }
 
     // (F) 通用网页 <video> 标签嗅探
@@ -2278,7 +2231,21 @@
     setTimeout(() => scanPage(true), 250);
   });
 
-  setInterval(() => scanPage(false), 1000);
+  // Route and media events do the work. A visible-only fallback covers silent SPA transitions.
+  let fallbackTimer;
+  function scheduleFallback() {
+    clearTimeout(fallbackTimer);
+    if (document.hidden) return;
+    fallbackTimer = setTimeout(async () => {
+      try { if (!document.hidden) await scanPage(false); }
+      finally { scheduleFallback(); }
+    }, 12000);
+  }
+  document.addEventListener("visibilitychange", () => {
+    scheduleFallback();
+    if (!document.hidden) scanPage(true);
+  });
+  scheduleFallback();
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => scanPage(true));
   } else {

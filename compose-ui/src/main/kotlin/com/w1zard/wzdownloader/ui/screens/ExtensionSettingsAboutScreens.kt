@@ -59,7 +59,7 @@ fun ExtensionScreen(vm: AppViewModel) {
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("WZ下载器 Pro · 独立浏览器扩展 (Manifest V3 · v2.0.0)", style = MaterialTheme.typography.titleMedium)
+                        Text("WZ下载器 Pro · 独立浏览器扩展 (Manifest V3 · v3.0.0)", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "支持 Edge / Chrome / 360 / 夸克 等 Chromium 内核浏览器 · 与桌面端实时同步 Material 3 主题色",
                             style = MaterialTheme.typography.bodySmall,
@@ -174,78 +174,18 @@ fun SettingsScreen(
             .padding(horizontal = 28.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        PageHeader(title = "设置", subtitle = "修改后自动保存并与浏览器插件实时同步")
+        PageHeader(title = "设置", subtitle = if (vm.saving > 0) "正在保存…" else "开关和选项自动保存，输入框修改后请点击保存", stacked = true)
 
-        // 1. Material 3 Expressive 外观与动态主题
-        SettingGroupCard(title = "Material 3 Expressive 外观与主题") {
+        SettingGroupCard(title = "下载路径与文件管理") {
             SettingRow(
-                title = "界面深浅色模式",
-                subtitle = "支持深色、浅色或跟随 Windows 系统主题（自动同步至浏览器插件）"
-            ) {
-                val modes = listOf("dark" to "深色", "light" to "浅色", "system" to "跟随系统")
-                SingleChoiceSegmentedButtonRow {
-                    modes.forEachIndexed { idx, (key, label) ->
-                        SegmentedButton(
-                            selected = s.theme_mode == key,
-                            onClick = { vm.updateSettings({ it.copy(theme_mode = key) }, silent = true) },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size)
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            SettingRow(
-                title = "Material 3 动态主题种子色",
-                subtitle = "基于 Tonal Palette 自动生成全局色阶（桌面端与浏览器扩展双向同步）"
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SEED_OPTIONS.forEach { opt ->
-                        val active = s.seed_color == opt.key
-                        val radius by animateDpAsState(
-                            targetValue = if (active) 11.dp else 17.dp,
-                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()
-                        )
-                        val safeRadius = radius.coerceAtLeast(0.dp)
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(safeRadius))
-                                .background(opt.previewColor)
-                                .border(
-                                    width = if (active) 2.5.dp else 0.dp,
-                                    color = if (active) MaterialTheme.colorScheme.onBackground else Color.Transparent,
-                                    shape = RoundedCornerShape(safeRadius)
-                                )
-                                .clickable { vm.updateSettings({ it.copy(seed_color = opt.key) }, silent = true) }
-                        ) {
-                            if (active) {
-                                Icon(Icons.Rounded.Check, contentDescription = opt.label, tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. 下载与命名
-        SettingGroupCard(title = "下载与命名") {
-            SettingRow(
-                title = "保存位置",
-                subtitle = "新任务的默认下载目录：${s.save_dir}"
+                title = "默认下载路径",
+                subtitle = s.save_dir
             ) {
                 ExpressiveTonalButton(
                     text = "更改目录",
                     icon = Icons.Rounded.FolderOpen,
                     height = 36.dp,
-                    onClick = {
-                        val picked = NativeWin32.chooseDirectory(awtFrame, s.save_dir)
-                        if (!picked.isNullOrBlank()) {
-                            vm.updateSettings({ it.copy(save_dir = picked) })
-                        }
-                    }
+                    onClick = { vm.pickDownloadDirectory(awtFrame, setDefault = true) }
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -262,96 +202,68 @@ fun SettingsScreen(
                 onSelect = { k -> vm.updateSettings({ it.copy(filename_template = k) }) }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingSwitchRow("按文件类型自动分类", "使用默认路径时，将视频、音频、图片等分目录保存。", s.auto_classify) {
+                vm.updateSettings({ old -> old.copy(auto_classify = it) })
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingSwitchRow(
-                title = "批量下载自动建文件夹打包",
+                title = "批量下载自动创建子文件夹",
                 subtitle = "一键批量下载多图/多视频时，自动创建以原标题命名的文件夹并按 P1、P2... 保存",
                 checked = s.batch_subfolder,
                 onCheckedChange = { v -> vm.updateSettings({ it.copy(batch_subfolder = v) }) }
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            SettingRow(
-                title = "同时下载数",
-                subtitle = "同时进行的最大任务数，其余任务自动排队等待"
-            ) {
-                val concOpts = listOf(1, 2, 3, 4, 5, 0)
-                SingleChoiceSegmentedButtonRow {
-                    concOpts.forEachIndexed { idx, n ->
-                        SegmentedButton(
-                            selected = s.max_concurrent == n,
-                            onClick = { vm.updateSettings({ it.copy(max_concurrent = n) }) },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = concOpts.size)
-                        ) {
-                            Text(if (n == 0) "不限" else n.toString(), style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
         }
 
-        // 3. 字幕、封面与音频
-        SettingGroupCard(title = "字幕、封面与音频") {
-            SettingDropdownRow(
-                title = "视频字幕下载",
-                subtitle = "针对 YouTube / B站等含字幕源，可选保存独立 SRT 文件或内嵌软字幕",
-                currentKey = s.download_subs,
-                options = listOf(
-                    "none" to "不下载",
-                    "srt" to "保存为 SRT 字幕文件",
-                    "embed" to "内嵌软字幕到视频"
-                ),
-                onSelect = { k -> vm.updateSettings({ it.copy(download_subs = k) }) }
-            )
-            if (s.download_subs != "none") {
-                var subLangText by remember(s.sub_langs) { mutableStateOf(s.sub_langs) }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                SettingRow(title = "优先字幕语言", subtitle = "多个语言代码用英文逗号分隔，如 zh-Hans,zh-CN,zh,en") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = subLangText,
-                            onValueChange = { subLangText = it },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.width(220.dp)
-                        )
-                        if (subLangText != s.sub_langs) {
-                            ExpressivePrimaryButton(
-                                text = "保存",
-                                height = 36.dp,
-                                onClick = { vm.updateSettings({ it.copy(sub_langs = subLangText.ifBlank { "zh-Hans,zh-CN,zh,en" }) }) }
-                            )
+        SettingGroupCard(title = "下载队列与完成操作") {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val title = "同时下载数"
+                val subtitle = "自动按处理器选择 2–5 个并发任务，额外剪辑和转码逐个处理"
+                val limits = listOf(1, 2, 3, 4, 5, 0)
+                fun label(n: Int) = if (n == 0) "自动" else n.toString()
+                fun select(n: Int) = vm.updateSettings({ it.copy(max_concurrent = n) })
+                if (maxWidth < 620.dp) {
+                    SettingDropdownRow(title, subtitle, s.max_concurrent.toString(),
+                        limits.map { it.toString() to label(it) }) { select(it.toInt()) }
+                } else {
+                    SettingRow(title, subtitle) {
+                        SingleChoiceSegmentedButtonRow {
+                            limits.forEachIndexed { idx, n ->
+                                SegmentedButton(
+                                    selected = s.max_concurrent == n,
+                                    onClick = { select(n) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = limits.size)
+                                ) {
+                                    Text(label(n), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            SettingSwitchRow(
-                title = "同时保存高清封面图",
-                subtitle = "下载视频或音频时，在同目录额外保存视频原封面",
-                checked = s.save_thumbnail,
-                onCheckedChange = { v -> vm.updateSettings({ it.copy(save_thumbnail = v) }) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            SettingDropdownRow(
-                title = "批量仅音频默认格式",
-                subtitle = "批量导入选择「仅音频」时的输出格式（单条解析支持 MP3 / M4A / FLAC 任选）",
-                currentKey = s.audio_format,
-                options = listOf(
-                    "mp3" to "MP3 (320k)",
-                    "m4a" to "M4A (原始音质)",
-                    "flac" to "FLAC (无损音频)"
-                ),
-                onSelect = { k -> vm.updateSettings({ it.copy(audio_format = k) }) }
-            )
+            DownloadLimitRow(vm)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingSwitchRow(
-                title = "写入标题 / 作者 / 封面元数据",
-                subtitle = "自动将标题、作者信息与专辑封面写入下载的音视频文件",
-                checked = s.embed_metadata,
-                onCheckedChange = { v -> vm.updateSettings({ it.copy(embed_metadata = v) }) }
+                title = "下载完成发送桌面通知",
+                subtitle = "任务完成时通过系统托盘弹出 Windows 系统通知提醒",
+                checked = s.notify_on_complete,
+                onCheckedChange = { v -> vm.updateSettings({ it.copy(notify_on_complete = v) }) }
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            FinishRow(vm)
         }
 
-        // 4. 账号 Cookie 与网络
+        SettingGroupCard(title = "链接识别与浏览器接管") {
+            SettingSwitchRow(
+                title = "剪贴板链接自动监测",
+                subtitle = "复制视频、磁力、迅雷或文件链接后，任意页面顶部都会提示。窗口在后台时发送系统通知。",
+                checked = s.clipboard_monitor,
+                onCheckedChange = { v -> vm.updateSettings({ it.copy(clipboard_monitor = v) }) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            BrowserCaptureRows(vm)
+        }
+
         SettingGroupCard(title = "账号 Cookie 与网络") {
             SettingDropdownRow(
                 title = "浏览器 Cookie 导入",
@@ -421,7 +333,68 @@ fun SettingsScreen(
             }
         }
 
-        // 5. 直链、磁力与 BT 引擎 (aria2)
+        SettingGroupCard(title = "字幕、封面与音频") {
+            SettingDropdownRow(
+                title = "视频字幕下载",
+                subtitle = "针对 YouTube / B站等含字幕源，可选保存独立 SRT 文件或内嵌软字幕",
+                currentKey = s.download_subs,
+                options = listOf(
+                    "none" to "不下载",
+                    "srt" to "保存为 SRT 字幕文件",
+                    "embed" to "内嵌软字幕到视频"
+                ),
+                onSelect = { k -> vm.updateSettings({ it.copy(download_subs = k) }) }
+            )
+            if (s.download_subs != "none") {
+                var subLangText by remember(s.sub_langs) { mutableStateOf(s.sub_langs) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                SettingRow(title = "优先字幕语言", subtitle = "多个语言代码用英文逗号分隔，如 zh-Hans,zh-CN,zh,en") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = subLangText,
+                            onValueChange = { subLangText = it },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.width(220.dp)
+                        )
+                        if (subLangText != s.sub_langs) {
+                            ExpressivePrimaryButton(
+                                text = "保存",
+                                height = 36.dp,
+                                onClick = { vm.updateSettings({ it.copy(sub_langs = subLangText.ifBlank { "zh-Hans,zh-CN,zh,en" }) }) }
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingSwitchRow(
+                title = "同时保存高清封面图",
+                subtitle = "下载视频或音频时，在同目录额外保存视频原封面",
+                checked = s.save_thumbnail,
+                onCheckedChange = { v -> vm.updateSettings({ it.copy(save_thumbnail = v) }) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingDropdownRow(
+                title = "批量仅音频默认格式",
+                subtitle = "批量导入选择「仅音频」时的输出格式（单条解析支持 MP3 / M4A / FLAC 任选）",
+                currentKey = s.audio_format,
+                options = listOf(
+                    "mp3" to "MP3 (320k)",
+                    "m4a" to "M4A",
+                    "flac" to "FLAC"
+                ),
+                onSelect = { k -> vm.updateSettings({ it.copy(audio_format = k) }) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingSwitchRow(
+                title = "写入标题 / 作者 / 封面元数据",
+                subtitle = "自动将标题、作者信息与专辑封面写入下载的音视频文件",
+                checked = s.embed_metadata,
+                onCheckedChange = { v -> vm.updateSettings({ it.copy(embed_metadata = v) }) }
+            )
+        }
+
         SettingGroupCard(title = "直链、磁力与 BT 引擎 (aria2)") {
             SettingSwitchRow(
                 title = "BT / 磁力下载完成后自动停止做种",
@@ -430,11 +403,14 @@ fun SettingsScreen(
                 onCheckedChange = { v -> vm.updateSettings({ it.copy(bt_stop_seeding = v) }) }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            LaunchedEffect(vm.backendReady) { vm.refreshTrackerStatus() }
             SettingRow(
                 title = "公共 BT Tracker 加速列表",
-                subtitle = if (vm.trackerCountDisplay > 0)
-                    "当前已启用 ${vm.trackerCountDisplay} 条公共 BT Tracker 节点，提升磁力链与种子寻源连接速度"
-                else "内置热门公共 Tracker 节点，支持一键在线同步最新列表"
+                subtitle = with(vm.appInfo) {
+                    if (tracker_count == 0) "可在线更新公共节点列表"
+                    else if (tracker_running) "已收录 $tracker_count 条，当前引擎已配置 $tracker_configured 条"
+                    else "已收录 $tracker_count 条，引擎启动时将配置 $tracker_planned 条"
+                }
             ) {
                 ExpressiveTonalButton(
                     text = if (vm.updatingTrackers) "更新中..." else "更新 Tracker",
@@ -446,15 +422,60 @@ fun SettingsScreen(
             }
         }
 
-        // 6. 窗口、托盘与解析内核
-        SettingGroupCard(title = "窗口、托盘与解析内核") {
-            SettingSwitchRow(
-                title = "剪贴板链接自动监测",
-                subtitle = "开启后，复制视频链接、磁力链接 (magnet:)、迅雷链或文件直链时会在顶部提示一键下载/解析",
-                checked = s.clipboard_monitor,
-                onCheckedChange = { v -> vm.updateSettings({ it.copy(clipboard_monitor = v) }) }
-            )
+        SettingGroupCard(title = "外观与主题") {
+            SettingRow(
+                title = "界面深浅色模式",
+                subtitle = "支持深色、浅色或跟随 Windows 系统主题（自动同步至浏览器插件）"
+            ) {
+                val modes = listOf("dark" to "深色", "light" to "浅色", "system" to "跟随系统")
+                SingleChoiceSegmentedButtonRow {
+                    modes.forEachIndexed { idx, (key, label) ->
+                        SegmentedButton(
+                            selected = s.theme_mode == key,
+                            onClick = { vm.updateSettings({ it.copy(theme_mode = key) }, silent = true) },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size)
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingRow(
+                title = "Material 3 动态主题种子色",
+                subtitle = "基于 Tonal Palette 自动生成全局色阶（桌面端与浏览器扩展双向同步）"
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SEED_OPTIONS.forEach { opt ->
+                        val active = s.seed_color == opt.key
+                        val radius by animateDpAsState(
+                            targetValue = if (active) 11.dp else 17.dp,
+                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()
+                        )
+                        val safeRadius = radius.coerceAtLeast(0.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(safeRadius))
+                                .background(opt.previewColor)
+                                .border(
+                                    width = if (active) 2.5.dp else 0.dp,
+                                    color = if (active) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+                                    shape = RoundedCornerShape(safeRadius)
+                                )
+                                .clickable { vm.updateSettings({ it.copy(seed_color = opt.key) }, silent = true) }
+                        ) {
+                            if (active) {
+                                Icon(Icons.Rounded.Check, contentDescription = opt.label, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SettingGroupCard(title = "启动与系统托盘") {
             SettingSwitchRow(
                 title = "点击关闭按钮最小化到系统托盘",
                 subtitle = "在后台继续下载任务，双击右下角托盘图标恢复窗口（右键托盘菜单可彻底退出）",
@@ -462,44 +483,75 @@ fun SettingsScreen(
                 onCheckedChange = { v -> vm.updateSettings({ it.copy(close_to_tray = v) }) }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            SettingSwitchRow(
-                title = "下载完成发送桌面通知",
-                subtitle = "任务完成时通过系统托盘弹出 Windows 系统通知提醒",
-                checked = s.notify_on_complete,
-                onCheckedChange = { v -> vm.updateSettings({ it.copy(notify_on_complete = v) }) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            val modeTag = if (vm.appInfo.ytdlp_override) "热更新内核" else "内置内核"
-            val verText = vm.ytdlpStatusOverride.ifBlank {
-                "当前版本：yt-dlp ${vm.appInfo.ytdlp_version.ifBlank { "读取中" }}（$modeTag）· 网站改版失效时可一键在线更新"
+            SettingSwitchRow("开机静默启动", "登录 Windows 后启动到系统托盘，双击托盘图标打开窗口。", vm.startup, vm::toggleStartup)
+        }
+
+        UpdateSettings(vm)
+
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+internal fun UpdateSettings(vm: AppViewModel) {
+    val s = vm.settings
+    SettingGroupCard(title = "软件与内核更新") {
+        SettingSwitchRow("启动时检查软件更新", "查询 GitHub Releases，有新版本时显示更新说明。不会自动安装。", s.check_updates) {
+            vm.updateSettings({ old -> old.copy(check_updates = it) })
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingSwitchRow(
+            "启动时检查解析内核更新", "每次启动时检查一次 yt-dlp 版本，发现新版后提醒，确认后才下载。",
+            s.check_ytdlp_updates
+        ) { enabled ->
+            vm.updateSettings({ it.copy(check_ytdlp_updates = enabled) })
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        val check = vm.ytdlpCheck
+        val available = check?.ok == true && check.update_available
+        val busy = vm.ytdlpAction.isNotEmpty()
+        val modeTag = if (vm.appInfo.ytdlp_override) "热更新内核" else "内置内核"
+        val verText = vm.ytdlpStatusOverride.ifBlank {
+            val info = vm.appInfo
+            val version = "yt-dlp ${info.ytdlp_version.ifBlank { "读取中" }}（$modeTag）" +
+                " · EJS ${info.ejs_version.ifBlank { "未检测到" }} · ${info.js_runtime.ifBlank { "未检测到 JS 运行环境" }}"
+            version + when {
+                busy || check == null -> ""
+                !check.ok -> "\n暂时无法检查更新，可稍后重试。"
+                available -> "\n可更新至 yt-dlp ${check.version}"
+                else -> " · 已是最新版"
             }
-            SettingRow(title = "解析内核（yt-dlp 独立热更新）", subtitle = verText) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExpressivePrimaryButton(
-                        text = if (vm.updatingYtdlp) "检查中..." else "检查更新内核",
-                        loading = vm.updatingYtdlp,
+        }
+        SettingRow(title = "解析内核（yt-dlp 独立热更新）", subtitle = verText) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExpressivePrimaryButton(
+                    text = when {
+                        busy -> vm.ytdlpAction
+                        vm.ytdlpNeedRestart -> "重载内核"
+                        available -> "下载更新"
+                        else -> "检查更新"
+                    },
+                    enabled = vm.backendReady,
+                    loading = busy,
+                    height = 36.dp,
+                    onClick = {
+                        when {
+                            vm.ytdlpNeedRestart -> vm.reloadDaemonCore()
+                            available -> vm.updateYtdlpCore()
+                            else -> vm.checkYtdlpCore()
+                        }
+                    }
+                )
+                if (vm.appInfo.ytdlp_override || vm.ytdlpNeedRestart) {
+                    ExpressiveTonalButton(
+                        text = "还原内置",
+                        enabled = !busy,
                         height = 36.dp,
-                        onClick = { vm.updateYtdlpCore() }
+                        onClick = { vm.resetYtdlpCore() }
                     )
-                    if (vm.ytdlpNeedRestart) {
-                        ExpressiveTonalButton(
-                            text = "立即热重载生效",
-                            height = 36.dp,
-                            onClick = { vm.reloadDaemonCore() }
-                        )
-                    }
-                    if (vm.appInfo.ytdlp_override || vm.ytdlpNeedRestart) {
-                        ExpressiveTonalButton(
-                            text = "还原内置",
-                            height = 36.dp,
-                            onClick = { vm.resetYtdlpCore() }
-                        )
-                    }
                 }
             }
         }
-
-        Spacer(Modifier.height(10.dp))
     }
 }
 
@@ -548,6 +600,14 @@ fun AboutScreen(vm: AppViewModel) {
             }
         }
 
+        SettingGroupCard(title = "故障排查") { DiagnosticsRow(vm) }
+        SettingGroupCard(title = "软件更新") {
+            SettingRow("GitHub Releases", "检查桌面程序版本，下载后手动解压升级") {
+                TextButton(onClick = { vm.checkRelease() }, enabled = !vm.checkingRelease) {
+                    Text(if (vm.checkingRelease) "检查中…" else "检查更新")
+                }
+            }
+        }
         SettingGroupCard(title = "版本与作者") {
             SettingRow(title = "软件版本", subtitle = "点击前往 GitHub Releases 查看版本发布") {
                 Surface(
@@ -648,7 +708,7 @@ fun AboutScreen(vm: AppViewModel) {
 }
 
 @Composable
-private fun SettingGroupCard(
+internal fun SettingGroupCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -675,7 +735,7 @@ private fun SettingGroupCard(
 }
 
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     subtitle: String,
     trailing: @Composable () -> Unit
@@ -696,7 +756,7 @@ private fun SettingRow(
 }
 
 @Composable
-private fun SettingSwitchRow(
+internal fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -709,7 +769,7 @@ private fun SettingSwitchRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingDropdownRow(
+internal fun SettingDropdownRow(
     title: String,
     subtitle: String,
     currentKey: String,

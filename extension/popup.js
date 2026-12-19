@@ -112,7 +112,9 @@ async function checkDesktop() {
   try {
     const ctrl = new AbortController();
     setTimeout(() => ctrl.abort(), 700);
-    const r = await fetch(`${DESKTOP_API}/api/ping`, { signal: ctrl.signal });
+    const r = await fetch(DESKTOP_API + "/api/ping" + (
+      chrome.runtime.getManifest?.().version ? "?extension_version=" + encodeURIComponent(chrome.runtime.getManifest().version) : ""
+    ), { signal: ctrl.signal });
     desktopOnline = r.ok;
     if (r.ok) {
       const data = await r.json().catch(() => null);
@@ -178,7 +180,7 @@ async function fetchXTweetBySyndication(tweetId) {
     let thumb = "";
     let duration = 0;
 
-    for (const m of mediaList) {
+    for (const [pos, m] of mediaList.entries()) {
       if (!m) continue;
       const mThumb = m.media_url_https || m.media_url || "";
       if (mThumb && !thumb) thumb = mThumb;
@@ -206,8 +208,9 @@ async function fetchXTweetBySyndication(tweetId) {
           const dimTxt = (w && h) ? `${w}×${h}` : "MP4 直链";
           const brTxt = br ? ` · ${Math.round(br / 1000)}kbps` : "";
           videoOptions.push({
-            value: `v:${shortSide || br || 720}`,
-            label: `🎬 ${label}`,
+            value: "v:" + (shortSide || Math.floor(br / 1000) || 720) + (mediaList.length > 1 ? "_p" + (pos + 1) : ""),
+            label: "🎬 " + (mediaList.length > 1 ? "P" + (pos + 1) + " · " : "") + label,
+            thumbnail: mThumb,
             sub: `${dimTxt}${brTxt}`,
             size: estSize,
             url: v.url,
@@ -418,8 +421,81 @@ async function fetchBiliDynamicDetail(dynId) {
   }
 }
 
+let activeTabId = null;
+let scanRevision = 0;
+
+// The same reel can arrive through both a scan reply and a push event.
+// Keep a single short-lived check per URL, scoped to this popup.
+const shortChecks = new Map();
+function setPageVideo(video) {
+  if (currentVideo?.url !== video.url) selectedVal = null;
+  currentVideo = video;
+  if (video.isShort && video.options?.length) {
+    for (const opt of video.options) {
+      if (!opt.url || opt.desktopOnly) continue;
+      if (!shortChecks.has(opt.url)) {
+        if (shortChecks.size >= 12) shortChecks.delete(shortChecks.keys().next().value);
+        shortChecks.set(opt.url, window.__wzYouTube.canDownload(opt.url));
+      }
+      const sub = opt.sub;
+      opt.desktopOnly = true;
+      opt.sub = sub.replace("直链", "正在检查直链");
+      shortChecks.get(opt.url).then(ok => {
+        if (currentVideo !== video) return;
+        opt.desktopOnly = !ok;
+        opt.sub = ok ? sub : sub.replace("直链", "请使用桌面端");
+        if (!ok) opt.url = "";
+        renderVideoBox();
+      });
+    }
+  }
+  renderVideoBox();
+}
+
+// A Shorts swipe can finish between the scan and the button click.
+async function matchesVisiblePage(video) {
+  if (!video?.videoId || video.site !== "YouTube") return true;
+  const tab = await chrome.tabs.get(activeTabId).catch(() => null);
+  if (currentVideo === video && tab?.active && window.__wzYouTube.target(tab.url)?.videoId === video.videoId) return true;
+  showMsg("视频已切换，请确认刷新后的内容再下载", true);
+  refreshCurrentTabVideo();
+  return false;
+}
+
+async function openDesktopParse() {
+  const video = currentVideo;
+  if (!video || !await matchesVisiblePage(video)) return;
+  showMsg(desktopOnline ? "正在发送到桌面端解析..." : "🚀 桌面端未启动，正在自动拉起 WZ下载器并解析...");
+  let pageUrl = video.pageUrl || video.url;
+  if (video.site === "YouTube" && video.videoId) {
+    const current = await chrome.tabs.get(activeTabId).catch(() => null);
+    const target = window.__wzYouTube.target(current?.url);
+    if (target?.videoId !== video.videoId || currentVideo !== video) return;
+    pageUrl = target.pageUrl;
+  }
+  chrome.runtime.sendMessage({ type: "VD_OPEN_DESKTOP_PARSE", url: pageUrl }, (res) => {
+    if (res && res.ok) showMsg(res.msg || "✅ 已发送到桌面端解析！");
+    else showMsg((res && res.error) || "拉起桌面端失败", true);
+  });
+}
+
 function renderVideoBox() {
   const box = $("#video-box");
+  if (currentVideo?.needsYouTubeParse) {
+    box.innerHTML = `<div class="card">
+      <div class="v-head">
+        <img class="thumb" src="${esc(currentVideo.thumbnail)}" referrerpolicy="no-referrer" style="object-fit:contain">
+        <div class="v-meta"><div class="v-title">${esc(currentVideo.title)}</div>
+          <div class="v-sub">已识别当前视频，网页暂未提供可用画质</div></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btn-dl-desk">桌面端解析画质</button>
+        <button class="btn btn-ghost" id="btn-refresh-sniff">刷新嗅探</button>
+      </div></div>`;
+    $("#btn-dl-desk").onclick = openDesktopParse;
+    $("#btn-refresh-sniff").onclick = () => refreshCurrentTabVideo(true);
+    return;
+  }
   if (!currentVideo || !currentVideo.options || !currentVideo.options.length) {
     box.innerHTML = `<div class="card empty">
       <div style="font-size:14px;color:var(--text);margin-bottom:6px">当前页面暂未嗅探到视频或图片</div>
@@ -451,7 +527,7 @@ function renderVideoBox() {
   const dlBtnText = batchList.length > 1
     ? `一键批量下载全部 (${batchList.length}项)`
     : (curOpt && curOpt.desktopOnly
-      ? "桌面端合并下载"
+      ? (currentVideo.isShort ? "桌面端下载" : "桌面端合并下载")
       : (isImageOpt ? "一键下载原图" : "浏览器独立下载"));
   const activeThumb = (curOpt && curOpt.value !== "img:all" && (curOpt.thumbnail || (curOpt.kind === "image" ? curOpt.url : ""))) || currentVideo.thumbnail || "";
 
@@ -482,11 +558,7 @@ function renderVideoBox() {
   $("#btn-dl-browser").onclick = () => triggerDownload(!!(curOpt && curOpt.desktopOnly));
   $("#btn-dl-desk").onclick = () => {
     if (curOpt && curOpt.desktopOnly) {
-      showMsg(desktopOnline ? "正在发送到桌面端解析..." : "🚀 桌面端未启动，正在自动拉起 WZ下载器并解析...");
-      chrome.runtime.sendMessage({ type: "VD_OPEN_DESKTOP_PARSE", url: currentVideo.url }, (res) => {
-        if (res && res.ok) showMsg(res.msg || "✅ 已发送到桌面端解析！");
-        else showMsg((res && res.error) || "拉起桌面端失败", true);
-      });
+      openDesktopParse();
     } else {
       triggerDownload(true);
     }
@@ -527,8 +599,8 @@ function resolveBatchItems(video, opt) {
   return [];
 }
 
-function triggerDownload(forceDesktop) {
-  if (!currentVideo) return;
+async function triggerDownload(forceDesktop) {
+  if (!currentVideo || !await matchesVisiblePage(currentVideo)) return;
   const opt = currentVideo.options.find(o => o.value === selectedVal) || currentVideo.options[0];
   if (!opt) return;
 
@@ -607,6 +679,7 @@ function triggerDownload(forceDesktop) {
 
 // 强制实时重新扫描当前活动标签页正在播放的视频或 X 推文
 async function refreshCurrentTabVideo(isManualClick = false) {
+  const revision = ++scanRevision;
   if (isManualClick) showMsg("正在刷新当前页面媒体...");
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -616,16 +689,18 @@ async function refreshCurrentTabVideo(isManualClick = false) {
       return;
     }
 
+    if (revision !== scanRevision) return;
+    activeTabId = tab.id;
     // 动态注入最新版 page_hook.js 与 content.js
     try {
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         world: "MAIN",
-        files: ["page_hook.js"]
+        files: ["youtube.js", "page_hook.js"]
       });
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        files: ["content.js"]
+        files: ["youtube.js", "content.js"]
       });
     } catch (e) {}
 
@@ -636,6 +711,20 @@ async function refreshCurrentTabVideo(isManualClick = false) {
 
     chrome.tabs.sendMessage(tab.id, { type: "VD_FORCE_RESCAN" }, async (res) => {
       let pageData = (!chrome.runtime.lastError && res && res.ok && res.data) ? res.data : null;
+
+      if (revision !== scanRevision) return;
+      const original = window.__wzYouTube.target(tab.url);
+      if (original || pageData?.site === "YouTube") {
+        const latest = await chrome.tabs.get(tab.id).catch(() => null);
+        if (revision !== scanRevision || !latest?.active) return;
+        const yt = window.__wzYouTube.target(latest.url);
+        if (!yt) {
+          pageData = null;
+        } else if (pageData?.videoId !== yt.videoId || pageData?.url !== yt.url || !pageData.options?.length) {
+          pageData = currentVideo?.videoId === yt.videoId && currentVideo.options?.length
+            ? currentVideo : window.__wzYouTube.fallback(yt);
+        }
+      }
 
       // 如果是 B站 动态页面且页面内未及时返回数据，使用插件独立权限直调官方 API 补全
       const biliDynId = (pageData && pageData.bvid && pageData.bvid.startsWith("dyn_") ? pageData.bvid.slice(4) : "") || (biliDynMatch ? biliDynMatch[1] : "");
@@ -704,13 +793,13 @@ async function refreshCurrentTabVideo(isManualClick = false) {
         }
       }
 
-      if (pageData && pageData.options && pageData.options.length) {
-        const changed = !currentVideo || currentVideo.title !== pageData.title || currentVideo.url !== pageData.url;
-        currentVideo = pageData;
-        if (changed) selectedVal = null;
-        renderVideoBox();
+      if (revision !== scanRevision) return;
+      if (pageData?.options?.length || pageData?.needsYouTubeParse) {
+        setPageVideo(pageData);
         if (isManualClick) showMsg(`✅ 已刷新：${currentVideo.title.slice(0, 22)}`);
       } else {
+        currentVideo = null;
+        selectedVal = null;
         renderVideoBox();
         if (isManualClick) showMsg("未检测到新的视频或推文图片", true);
       }
@@ -738,8 +827,9 @@ $("#manual-url").addEventListener("keydown", (e) => {
 $("#btn-manual").onclick = async () => {
   const raw = $("#manual-url").value.trim();
   if (!raw) { showMsg("请先粘贴链接", true); return; }
-  const m = raw.match(/(?:magnet:\?xt=urn:[^\s"'<>，。！？、）】\]]+|(?:thunder|flashget|qqdl):\/\/[A-Za-z0-9+/=%&_=-]+\/?|(?:https?|ftps?):\/\/[^\s\u4e00-\u9fff"'<>]+)/i);
-  const url = m ? m[0].replace(/[，。！？、,.;!)）】]+$/, "") : raw;
+  const m = raw.match(/(?:magnet:\?xt=urn:[^\s"'<>，。！？、）】\]]+|(?:thunder|flashget|qqdl):\/\/[A-Za-z0-9+/=%&_=-]+\/?|(?:https?|ftps?):\/\/[^\s"'<>，。！？、】]+)/i);
+  let url = m ? m[0].replace(/[，。！？、,.;!）】]+$/, "") : raw;
+  while (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1);
 
   // 0. 磁力链接、迅雷专用链或静态文件直链：直接唤起桌面端 aria2 高速引擎开始下载
   if (isDirectOrMagnetUrl(url)) {
@@ -822,13 +912,18 @@ $("#btn-manual").onclick = async () => {
       const vRes = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`).then(r => r.json());
       if (vRes && vRes.code === 0 && vRes.data) {
         const v = vRes.data;
-        const pRes = await fetch(`https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${v.cid}&qn=80&fnval=1&platform=html5&high_quality=1`).then(r => r.json());
+        const partArg = url.match(/[?&]p=([^&#]*)/i);
+        const part = partArg ? Number(partArg[1]) : 1;
+        const page = (v.pages || []).find((p, idx) => Number(p.page || idx + 1) === part);
+        const cid = page?.cid || (part === 1 ? v.cid : null);
+        if (!cid) { showMsg("分 P 不存在，请检查链接中的集数", true); return; }
+        const pRes = await fetch(`https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&qn=80&fnval=1&platform=html5&high_quality=1`).then(r => r.json());
         const durl = pRes?.data?.durl?.[0];
         if (durl?.url) {
           currentVideo = {
             site: "Bilibili",
-            url: `https://www.bilibili.com/video/${bvid}`,
-            title: v.title,
+            url: "https://www.bilibili.com/video/" + bvid + (partArg ? "?p=" + part : ""),
+            title: v.title + (page?.part && v.pages.length > 1 ? " · P" + part + " " + page.part : ""),
             uploader: v.owner?.name || "",
             thumbnail: (v.pic || "").replace(/^http:/, "https:"),
             options: [{ value: "v:720", label: "高清 MP4", sub: "音画合一渐进流", size: durl.size || 0, url: durl.url, ext: "mp4" }]
@@ -897,7 +992,7 @@ async function renderRecords() {
     error: "❌ 失败"
   };
   box.innerHTML = list.map(r => {
-    const pct = r.status === "completed" || r.status === "desktop_queued"
+    const pct = r.status === "completed"
       ? 100
       : (r.total ? Math.min(100, Math.round((r.downloaded || 0) / r.total * 100)) : 0);
     let ops = "";
@@ -917,9 +1012,9 @@ async function renderRecords() {
         <span class="rec-title" title="${esc(r.title)}">${esc(r.title)}</span>
         <span class="badge ${r.mode === "desktop" ? "desk" : "direct"}">${esc(r.label)}</span>
       </div>
-      ${m3ProgressHTML(pct, r.status === "downloading", r.id)}
+      ${r.status === "desktop_queued" ? "" : m3ProgressHTML(pct, r.status === "downloading", r.id)}
       <div class="rec-foot">
-        <span>${stMap[r.status] || r.status} ${r.total ? `· ${fmtSize(r.downloaded || 0)} / ${fmtSize(r.total)}` : ""}</span>
+        <span>${stMap[r.status] || r.status} ${r.status !== "desktop_queued" && r.total ? `· ${fmtSize(r.downloaded || 0)} / ${fmtSize(r.total)}` : ""}</span>
         <div class="ops">${ops}</div>
       </div>
     </div>`;
@@ -942,12 +1037,16 @@ $("#btn-clear").onclick = async () => {
   renderRecords();
 };
 
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg && msg.type === "VD_CACHE_VIDEO" && msg.payload && msg.payload.options?.length) {
-    currentVideo = msg.payload;
-    selectedVal = null;
-    renderVideoBox();
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.type !== "VD_CACHE_VIDEO" || (sender.tab?.id ?? msg.tabId) !== activeTabId) return;
+  const video = msg.payload;
+  if (!video?.options?.length && !video?.needsYouTubeParse) return;
+  if (video.site === "YouTube") {
+    const yt = window.__wzYouTube.target(sender.tab?.url);
+    if (!yt || yt.videoId !== video.videoId || yt.url !== video.url) return;
+    if (video.needsYouTubeParse && currentVideo?.videoId === yt.videoId && currentVideo.options?.length) return;
   }
+  setPageVideo(video);
 });
 
 // 初始化：每次点开插件弹窗都立即强制重新扫描当前页面正在播放的视频或贴文

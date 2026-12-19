@@ -1,5 +1,13 @@
 // 隔离环境 Content Script：仅负责在页面 MAIN world 与插件后台/Popup 之间实时同步当前播放的视频与原图（无任何页面悬浮窗）
 (function () {
+  if (window.__vd_content_ver === 7) return;
+  window.__vd_content_ver = 7;
+
+  window.addEventListener("click", event => {
+    if (!event.isTrusted || !event.altKey) return;
+    const link = event.target?.closest?.("a[href]");
+    chrome.runtime.sendMessage({type:"WZ_ALT_BYPASS", url:link?.href || ""}).catch(()=>{});
+  }, true);
   function removeLegacyFab() {
     try {
       const oldFab = document.getElementById("__vd_ext_fab_host");
@@ -9,9 +17,6 @@
     } catch (e) {}
   }
   removeLegacyFab();
-
-  if (window.__vd_content_ver === 6) return;
-  window.__vd_content_ver = 6;
 
   let currentVideo = null;
   let currentVideoPageUrl = location.href;
@@ -26,7 +31,11 @@
   }
 
   window.addEventListener("message", function (ev) {
-    if (!ev.data || !ev.data.__vd_ext) return;
+    if (ev.source !== window || !ev.data?.__vd_ext) return;
+    const yt = window.__wzYouTube.target(location.href);
+    const payload = ev.data.payload;
+    if (payload && (yt || payload.site === "YouTube") &&
+        (!yt || payload.videoId !== yt.videoId || payload.url !== yt.url)) return;
     removeLegacyFab();
     if (ev.data.type === "VD_VIDEO_DETECTED" && ev.data.payload) {
       currentVideo = ev.data.payload;
@@ -40,7 +49,7 @@
         currentVideo = ev.data.payload;
         currentVideoPageUrl = location.href;
       }
-      flushCallbacks(ev.data.payload || currentVideo);
+      flushCallbacks(ev.data.payload || (currentVideoPageUrl === location.href ? currentVideo : null));
     }
   });
 
@@ -63,7 +72,8 @@
       setTimeout(() => {
         const idx = pendingCallbacks.indexOf(done);
         if (idx !== -1) pendingCallbacks.splice(idx, 1);
-        done({ ok: !!currentVideo, data: currentVideo });
+        const data = currentVideoPageUrl === location.href ? currentVideo : null;
+        done({ ok: !!data, data });
       }, 2200);
       return true;
     }

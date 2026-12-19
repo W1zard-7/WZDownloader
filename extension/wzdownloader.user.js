@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WZ下载器 - 网页悬浮一键下载 (抖音无水印 / B站 / YouTube)
 // @namespace    https://github.com/W1zard-7/WZDownloader
-// @version      2.0.0
+// @version      3.0.0
 // @description  在抖音、B站、YouTube等视频网页右下角显示「下载此视频」悬浮按钮，支持画质选择、无水印直链下载及发送至桌面端合并4K。安装于微软商店版篡改猴/脚本猫后可关闭Edge开发人员模式，彻底告别“关闭开发人员模式下的扩展”弹窗！
 // @author       W1zard
 // @match        *://*.douyin.com/*
@@ -12,8 +12,7 @@
 // @match        *://*.bilibili.com/dynamic/*
 // @match        *://t.bilibili.com/*
 // @match        *://space.bilibili.com/*
-// @match        *://*.youtube.com/watch*
-// @match        *://*.youtube.com/shorts/*
+// @match        *://*.youtube.com/*
 // @run-at       document-start
 // @grant        GM_download
 // @grant        GM_xmlhttpRequest
@@ -388,47 +387,86 @@
           });
         }
       } catch (_) {}
-    } else if (location.hostname.includes("youtube.com") && location.pathname.startsWith("/watch")) {
-      lastParsedUrl = location.href;
-      try {
-        const pr = pageWin.ytInitialPlayerResponse;
-        if (!pr || !pr.videoDetails) return;
-        const vd = pr.videoDetails;
-        const sd = pr.streamingData || {};
-        const formats = [].concat(sd.formats || []);
-        const streams = [];
-        for (const f of formats) {
-          if (f.url && f.height) {
-            streams.push({
-              id: `yt_${f.itag}`,
-              label: `${f.qualityLabel || f.height + "P"} (音画合一 MP4)`,
-              shortLabel: f.qualityLabel || `${f.height}P`,
-              url: f.url,
-              size: Number(f.contentLength || 0),
-              ext: "mp4",
-              height: f.height
-            });
-          }
-        }
-        if (streams.length) {
-          setDetectedVideo({
-            platform: "youtube",
-            id: vd.videoId,
-            url: `https://www.youtube.com/watch?v=${vd.videoId}`,
-            title: vd.title || document.title,
-            uploader: vd.author || "YouTube",
-            duration: Number(vd.lengthSeconds || 0),
-            thumbnail: (vd.thumbnail && vd.thumbnail.thumbnails && vd.thumbnail.thumbnails.slice(-1)[0].url) || "",
-            streams
-          });
-        }
-      } catch (_) {}
     }
   }
   setInterval(checkBilibiliOrYoutube, 1800);
 
+  // Shorts reuses a player across swipes; the initial response belongs to
+  // the first reel. Keep checking until this URL's player becomes ready.
+  function youtubeId() {
+    const id = location.pathname === "/watch" ? new URLSearchParams(location.search).get("v")
+      : location.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})\/?$/)?.[1];
+    return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : "";
+  }
+
+  function syncYouTube() {
+    const id = youtubeId();
+    if (currentVideo && currentVideo.id !== id) {
+      currentVideo = null;
+      if (shadowRoot) renderWidget();
+    }
+    if (!id) return;
+    let response;
+    const players = pageWin.document.querySelectorAll("#shorts-player, #movie_player, .html5-video-player, ytd-player");
+    for (const player of players) {
+      try {
+        const candidate = player.getPlayerResponse?.();
+        if (candidate?.videoDetails?.videoId === id && candidate.streamingData) {
+          response = candidate;
+          break;
+        }
+      } catch {}
+    }
+    if (!response && pageWin.ytInitialPlayerResponse?.videoDetails?.videoId === id) {
+      response = pageWin.ytInitialPlayerResponse;
+    }
+    const vd = response?.videoDetails;
+    const sd = response?.streamingData;
+    const qualities = new Map();
+    function add(f, progressive) {
+      const height = Math.min(Number(f.width || f.height), Number(f.height));
+      if (!Number.isSafeInteger(height) || height < 1 || qualities.has(height)) return;
+      const url = progressive && /^https?:\/\//.test(f.url) ? f.url : "";
+      const shortLabel = RES_NAMES[height] || height + "P";
+      qualities.set(height, {
+        id: "yt_" + height, shortLabel, label: shortLabel, url, desktopOnly: !url,
+        size: Number(f.contentLength || 0), ext: "mp4", height
+      });
+    }
+    for (const f of sd?.formats || []) add(f, true);
+    for (const f of sd?.adaptiveFormats || []) add(f, false);
+    const streams = [...qualities.values()].sort((a, b) => b.height - a.height);
+    if (!streams.length) {
+      if (currentVideo) return;
+      streams.push({id: "yt_auto", height: 1080, label: "桌面端优先 1080P", shortLabel: "自动", desktopOnly: true});
+    }
+    if (currentVideo && currentVideo.title === vd?.title && currentVideo.streams.length === streams.length &&
+        streams.every((st, i) => currentVideo.streams[i].id === st.id && currentVideo.streams[i].url === st.url)) return;
+    setDetectedVideo({
+      platform: "youtube", id, url: "https://www.youtube.com/watch?v=" + id,
+      title: vd?.title || "YouTube · " + id, uploader: vd?.author || "YouTube",
+      duration: Number(vd?.lengthSeconds || 0),
+      thumbnail: vd?.thumbnail?.thumbnails?.at(-1)?.url || "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg",
+      streams
+    });
+  }
+  if (/(^|\.)youtube\.com$/i.test(location.hostname)) {
+    window.addEventListener("yt-navigate-finish", syncYouTube);
+    document.addEventListener("play", syncYouTube, true);
+    setInterval(syncYouTube, 900);
+  }
+
   // ==================== 3. 悬浮下载胶囊 UI ====================
   let shadowRoot = null;
+  function addNode(parent, tag, className = "", id = "", text = "") {
+    const child = document.createElement(tag);
+    if (className) child.className = className;
+    if (id) child.id = id;
+    if (text) child.textContent = text;
+    parent.appendChild(child);
+    return child;
+  }
+
   function ensureWidget() {
     if (shadowRoot || !document.body) return;
     const host = document.createElement("div");
@@ -436,8 +474,8 @@
     host.style.cssText = "all:initial;position:fixed;right:20px;bottom:26px;z-index:2147483647;font-family:'Segoe UI','Microsoft YaHei',sans-serif;";
     document.body.appendChild(host);
     shadowRoot = host.attachShadow({ mode: "open" });
-    shadowRoot.innerHTML = `
-      <style>
+    // Build the widget with DOM nodes on pages requiring TrustedHTML.
+    addNode(shadowRoot, "style").textContent = `
         * { box-sizing: border-box; margin: 0; padding: 0; }
         .wrap { position: relative; display: none; flex-direction: column; align-items: flex-end; gap: 10px; }
         .wrap.show { display: flex; }
@@ -482,24 +520,25 @@
         .q-tag { font-size: 11px; color: #BDC2FF; font-weight: 700; flex-shrink: 0; margin-left: 6px; }
         .toast { font-size: 12px; font-weight: 600; color: #83D996; text-align: center; display: none; padding-top: 2px; }
         .toast.show { display: block; }
-      </style>
-      <div class="wrap" id="wrap">
-        <div class="panel" id="panel">
-          <div class="p-head">
-            <div class="p-title" id="pTitle">检测到视频</div>
-            <button class="p-close" id="pClose">✕</button>
-          </div>
-          <div class="p-sub" id="pSub">选择画质直接下载（免开发者模式脚本版）：</div>
-          <div class="q-list" id="qList"></div>
-          <div class="toast" id="toast">✓ 已开始下载</div>
-        </div>
-        <div class="fab" id="fab">
-          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span>下载此视频</span>
-          <span class="badge" id="badge">HD</span>
-        </div>
-      </div>
     `;
+    const wrap = addNode(shadowRoot, "div", "wrap", "wrap");
+    const panel = addNode(wrap, "div", "panel", "panel");
+    const heading = addNode(panel, "div", "p-head");
+    addNode(heading, "div", "p-title", "pTitle", "检测到视频");
+    addNode(heading, "button", "p-close", "pClose", "✕");
+    addNode(panel, "div", "p-sub", "pSub", "选择画质");
+    addNode(panel, "div", "q-list", "qList");
+    addNode(panel, "div", "toast", "toast", "✓ 已开始下载");
+    const fab = addNode(wrap, "div", "fab", "fab");
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns, "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    const arrow = document.createElementNS(ns, "path");
+    arrow.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3");
+    icon.appendChild(arrow);
+    fab.appendChild(icon);
+    addNode(fab, "span", "", "", "下载此视频");
+    addNode(fab, "span", "badge", "badge", "HD");
     shadowRoot.getElementById("fab").addEventListener("click", () => {
       panelOpen = !panelOpen;
       checkDesktopBridge();
@@ -520,7 +559,15 @@
     setTimeout(() => t.classList.remove("show"), 3000);
   }
 
+  function staleYouTube(video) {
+    if (video?.platform !== "youtube" || youtubeId() === video.id) return false;
+    syncYouTube();
+    showToast("视频已切换，请重新选择画质");
+    return true;
+  }
+
   function triggerBrowserDownload(stream, video) {
+    if (staleYouTube(video)) return;
     if (stream.isBatch && Array.isArray(stream.urls) && stream.urls.length) {
       const base = safeFilename(video.title);
       showToast(`⏳ 正在批量下载全部 ${stream.urls.length} 张原图...`);
@@ -545,7 +592,12 @@
         url: stream.url,
         name: filename,
         onload: () => showToast("✓ 下载完成：" + filename),
-        onerror: () => window.open(stream.url, "_blank")
+        onerror: () => {
+          if (video.platform !== "youtube") return window.open(stream.url, "_blank");
+          if (currentVideo?.id !== video.id) return;
+          if (desktopOnline) sendToDesktop(stream, video);
+          else showToast("此直链不可用，请启动桌面端后选择桌面端下载");
+        }
       });
     } else {
       const a = document.createElement("a");
@@ -559,6 +611,7 @@
   }
 
   function sendToDesktop(stream, video) {
+    if (staleYouTube(video)) return;
     const val = stream.isBatch ? "img:all" : (stream.isImage ? "img:1" : `v:${stream.height || 1080}`);
     const payload = JSON.stringify({
       url: video.url || location.href,
@@ -567,7 +620,7 @@
       uploader: video.uploader,
       value: val,
       label: stream.shortLabel || stream.label,
-      direct_url: stream.isBatch ? "" : (stream.url || ""),
+      direct_url: stream.isBatch || video.platform === "youtube" ? "" : (stream.url || ""),
       dash_video_url: stream.dash_video_url || "",
       dash_audio_url: stream.dash_audio_url || ""
     });
@@ -577,7 +630,12 @@
         url: `${LOCAL_BRIDGE}/api/add_task`,
         headers: { "Content-Type": "application/json" },
         data: payload,
-        onload: () => showToast("✓ 已发送至桌面端 WZ下载器 下载！"),
+        onload: r => {
+          try {
+            const result = JSON.parse(r.responseText);
+            showToast(result.ok ? "✓ 已发送到桌面端下载队列" : result.error || "提交失败");
+          } catch { showToast("桌面端响应异常，请检查下载队列"); }
+        },
         onerror: () => showToast("桌面端未启动，请先打开 WZDownloader.exe")
       });
     } else {
@@ -624,11 +682,12 @@
     pSub.textContent = `${currentVideo.uploader ? "@" + currentVideo.uploader + " · " : ""}共 ${currentVideo.streams.length} 种无水印画质`;
     panel.classList.toggle("open", panelOpen);
 
-    qList.innerHTML = "";
+    qList.replaceChildren();
     currentVideo.streams.forEach((st) => {
       const btn = document.createElement("button");
       btn.className = "q-btn";
-      btn.innerHTML = `<span>${st.label}</span><span class="q-tag">${st.desktopOnly ? "桌面端合并 ⚡" : "直接下载 ↓"}</span>`;
+      addNode(btn, "span", "", "", st.label);
+      addNode(btn, "span", "q-tag", "", st.desktopOnly ? "桌面端下载" : "直接下载 ↓");
       btn.addEventListener("click", () => st.desktopOnly ? sendToDesktop(st, currentVideo) : triggerBrowserDownload(st, currentVideo));
       qList.appendChild(btn);
     });
@@ -636,7 +695,8 @@
     if (desktopOnline) {
       const dbtn = document.createElement("button");
       dbtn.className = "q-btn desk";
-      dbtn.innerHTML = `<span>发送到桌面端下载（支持4K混流/音频转码）</span><span class="q-tag" style="color:#6ee7b7">桌面端 ⚡</span>`;
+      addNode(dbtn, "span", "", "", "发送到桌面端下载（支持4K混流/音频转码）");
+      addNode(dbtn, "span", "q-tag", "", "桌面端 ⚡").style.color = "#6ee7b7";
       dbtn.addEventListener("click", () => sendToDesktop(currentVideo.streams[0], currentVideo));
       qList.appendChild(dbtn);
     }

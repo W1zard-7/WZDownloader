@@ -11,7 +11,7 @@ import com.sun.jna.platform.win32.WinNT.HANDLE
 import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.win32.StdCallLibrary
-import java.awt.Component
+import kotlinx.coroutines.CancellationException
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Window
@@ -127,7 +127,17 @@ object NativeWin32 {
         }
     }
 
-    fun chooseDirectory(parent: Component?, initialDir: String): String? = runCatching {
+    suspend fun chooseDirectory(parent: Frame?, initialDir: String): String? {
+        if (isWindows) {
+            // A successful null means Cancel. Only fall back if the shell dialog itself failed.
+            runCatching { WindowsFolderPicker.show(parent, initialDir) }
+                .onSuccess { return it }
+                .onFailure { if (it is CancellationException) throw it }
+        }
+        return chooseDirectoryFallback(parent, initialDir)
+    }
+
+    private fun chooseDirectoryFallback(parent: Frame?, initialDir: String): String? = runCatching {
         UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
         val chooser = JFileChooser(File(initialDir).takeIf { it.isDirectory } ?: File(System.getProperty("user.home")))
         chooser.dialogTitle = "选择下载保存目录"

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -24,6 +25,12 @@ import androidx.compose.ui.unit.dp
 import com.w1zard.wzdownloader.api.HistoryItem
 import com.w1zard.wzdownloader.ui.components.*
 import com.w1zard.wzdownloader.viewmodel.AppViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private val historyIO = Dispatchers.IO.limitedParallelism(3)
 
 @Composable
 fun TasksScreen(vm: AppViewModel) {
@@ -36,10 +43,10 @@ fun TasksScreen(vm: AppViewModel) {
             .fillMaxSize()
             .padding(horizontal = 28.dp, vertical = 18.dp)
     ) {
-        PageHeader(
-            title = "任务列表",
-            subtitle = "$running 个进行中 · $queued 个排队 · $paused 个暂停",
-            actions = {
+        val failures = vm.tasks.count { it.status == "error" }
+        val summary = "进行中 $running · 排队 $queued · 暂停 $paused" + if (failures > 0) " · 失败 $failures" else ""
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val actions: @Composable RowScope.() -> Unit = {
                 ExpressiveTonalButton(
                     text = "全部开始",
                     icon = Icons.Rounded.PlayArrow,
@@ -53,17 +60,42 @@ fun TasksScreen(vm: AppViewModel) {
                     onClick = { vm.taskAction("pause_all") }
                 )
             }
-        )
+            if (maxWidth < 630.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("任务列表", style = MaterialTheme.typography.headlineSmall)
+                        Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    actions()
+                }
+            } else PageHeader("任务列表", summary, actions = actions)
+        }
 
+        QueueActions(vm)
         if (vm.tasks.isEmpty()) {
             EmptyStateCard(icon = Icons.Rounded.FormatListBulleted, text = "暂无下载任务，去「新建下载」添加链接吧")
         } else {
+            val rows = vm.newestTasksFirst
+            val listState = rememberLazyListState()
+            val newestId = rows.first().id
+            var previousTop by remember { mutableStateOf(newestId) }
+            LaunchedEffect(newestId) {
+                // LazyColumn anchors by id. Follow new arrivals only when viewing the old top row.
+                val first = listState.firstVisibleItemIndex
+                if (previousTop != newestId && !listState.isScrollInProgress &&
+                    (first == 0 || rows.getOrNull(first)?.id == previousTop)) {
+                    listState.requestScrollToItem(0)
+                }
+                previousTop = newestId
+            }
             LazyColumn(
+                state = listState,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 20.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(vm.tasks, key = { it.id }) { t ->
+                items(rows, key = { it.id }) { t ->
                     ExpressiveTaskCard(
                         task = t,
                         onPause = { vm.taskAction("pause", t.id) },
@@ -81,7 +113,7 @@ fun TasksScreen(vm: AppViewModel) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HistoryScreen(vm: AppViewModel) {
-    val totalBytes = remember(vm.history.size) { vm.history.sumOf { it.size } }
+    val totalBytes = remember(vm.history.toList()) { vm.history.sumOf { it.size } }
     val q = vm.historyQuery.trim().lowercase()
     val filtered = remember(vm.history.toList(), q) {
         if (q.isEmpty()) vm.history.toList()
@@ -94,10 +126,10 @@ fun HistoryScreen(vm: AppViewModel) {
             .fillMaxSize()
             .padding(horizontal = 28.dp, vertical = 18.dp)
     ) {
-        PageHeader(
-            title = "下载记录",
-            subtitle = "共 ${vm.history.size} 条 · ${formatBytes(totalBytes)}",
-            actions = {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 746.dp
+            val summary = "共 " + vm.history.size + " 条 · " + formatBytes(totalBytes)
+            val actions: @Composable RowScope.() -> Unit = {
                 OutlinedTextField(
                     value = vm.historyQuery,
                     onValueChange = { vm.historyQuery = it },
@@ -112,7 +144,7 @@ fun HistoryScreen(vm: AppViewModel) {
                         }
                     },
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.width(210.dp)
+                    modifier = if (compact) Modifier.weight(1f) else Modifier.width(210.dp)
                 )
                 ExpressiveTonalButton(
                     text = "打开目录",
@@ -127,7 +159,18 @@ fun HistoryScreen(vm: AppViewModel) {
                     onClick = { vm.confirmClearHistory = true }
                 )
             }
-        )
+            if (compact) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("下载记录", style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+                        Text(summary, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
+                }
+            } else PageHeader("下载记录", summary, actions = actions)
+        }
 
         if (filtered.isEmpty()) {
             EmptyStateCard(
@@ -141,16 +184,28 @@ fun HistoryScreen(vm: AppViewModel) {
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filtered, key = { it.id }) { h ->
+                    var available by remember(h.id, h.path) { mutableStateOf<Boolean?>(if (h.exists) true else null) }
+                    LaunchedEffect(h.id, h.path) {
+                        delay(150)
+                        while (true) {
+                            available = withContext(historyIO) { h.path.isNotBlank() && File(h.path).exists() }
+                            delay(15_000)
+                        }
+                    }
+                    val visible = h.copy(exists = available == true)
                     HistoryCard(
-                        item = h,
+                        item = visible, checking = available == null,
+                        supplementing = vm.supplementJobs[h.id].orEmpty(),
+                        onSupplement = { kind -> vm.supplement(h, kind) },
                         onOpenFile = { vm.historyAction("open_file", path = h.path) },
+                        onOpenOriginal = { vm.historyAction("open_file", path = h.source_path) },
                         onOpenFolder = { vm.historyAction("open_folder", path = h.path) },
-                        onRedownload = { vm.redownload(h.url) },
+                        onRedownload = { vm.redownload(h.url, h.id) },
                         onCopyUrl = {
                             clipboard.setText(AnnotatedString(h.url))
                             vm.showMessage("下载链接已复制")
                         },
-                        onDelete = { vm.confirmDeleteHistory = h }
+                        onDelete = { vm.confirmDeleteHistory = visible }
                     )
                 }
             }
@@ -158,11 +213,27 @@ fun HistoryScreen(vm: AppViewModel) {
     }
 }
 
+@Composable
+private fun OpenFileIcon(path: String) {
+    when (path.substringAfterLast('.', "").lowercase()) {
+        "mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "wmv", "mpg", "mpeg", "ts", "m2ts", "3gp",
+        "mp3", "m4a", "wav", "flac", "ogg", "oga", "opus", "aac", "wma", "alac", "aiff" ->
+            Icon(Icons.Rounded.PlayArrow, "播放文件", Modifier.size(21.dp))
+        "jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp", "tiff", "tif", "avif", "heic", "heif", "svg", "ico" ->
+            Icon(Icons.Rounded.Image, "查看图片", Modifier.size(18.dp))
+        else -> Icon(Icons.Rounded.Description, "打开文件", Modifier.size(18.dp))
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun HistoryCard(
     item: HistoryItem,
+    checking: Boolean,
+    supplementing: String,
+    onSupplement: (String) -> Unit,
     onOpenFile: () -> Unit,
+    onOpenOriginal: () -> Unit,
     onOpenFolder: () -> Unit,
     onRedownload: () -> Unit,
     onCopyUrl: () -> Unit,
@@ -241,8 +312,23 @@ private fun HistoryCard(
                         Text(formatBytes(item.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(formatFinishedTime(item.finished_at), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!item.exists) {
-                        Text("文件已移动或删除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    if (!checking && !item.exists) {
+                        Text("文件或磁盘不可用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (supplementing.isNotBlank()) {
+                    Text(if (supplementing == "cover") "正在保存封面…" else "正在补下字幕…",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                } else if (item.subtitle_warning.isNotBlank()) {
+                    Text(item.subtitle_warning, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (item.exists && item.can_supplement) {
+                        TextButton(onClick = { onSupplement("subtitle") },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                            Icon(Icons.Rounded.Subtitles, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("补下字幕")
+                        }
                     }
                 }
             }
@@ -250,7 +336,7 @@ private fun HistoryCard(
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (item.exists) {
                     FilledTonalIconButton(onClick = onOpenFile, modifier = Modifier.size(35.dp)) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = "打开文件", modifier = Modifier.size(17.dp))
+                        OpenFileIcon(item.path)
                     }
                     FilledTonalIconButton(onClick = onOpenFolder, modifier = Modifier.size(35.dp)) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = "定位文件夹", modifier = Modifier.size(17.dp))
@@ -262,8 +348,35 @@ private fun HistoryCard(
                 IconButton(onClick = onCopyUrl, modifier = Modifier.size(35.dp)) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", modifier = Modifier.size(17.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(35.dp)) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除记录", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                if (item.can_supplement && item.exists) {
+                    var more by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { more = true }, modifier = Modifier.size(35.dp)) {
+                            if (supplementing.isNotBlank()) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
+                            else Icon(Icons.Rounded.MoreVert, "字幕、封面和删除", Modifier.size(19.dp))
+                        }
+                        DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                            if (item.source_path.isNotBlank()) {
+                                DropdownMenuItem(text = { Text("打开转码前的原片") },
+                                    leadingIcon = { Icon(Icons.Rounded.VideoFile, null) },
+                                    onClick = { more = false; onOpenOriginal() })
+                            }
+                            DropdownMenuItem(text = { Text("补下字幕") }, enabled = supplementing.isBlank(),
+                                leadingIcon = { Icon(Icons.Rounded.Subtitles, null) },
+                                onClick = { more = false; onSupplement("subtitle") })
+                            DropdownMenuItem(text = { Text("保存封面") }, enabled = supplementing.isBlank(),
+                                leadingIcon = { Icon(Icons.Rounded.Image, null) },
+                                onClick = { more = false; onSupplement("cover") })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("删除记录", color = MaterialTheme.colorScheme.error) },
+                                enabled = supplementing.isBlank(), leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                                onClick = { more = false; onDelete() })
+                        }
+                    }
+                } else {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(35.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除记录", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
@@ -312,7 +425,7 @@ fun GlobalConfirmationDialogs(vm: AppViewModel) {
                             modifier = Modifier.clickable { alsoDeleteFile = !alsoDeleteFile }
                         ) {
                             Checkbox(checked = alsoDeleteFile, onCheckedChange = { alsoDeleteFile = it })
-                            Text("同时从磁盘删除本地已下载文件", style = MaterialTheme.typography.bodyMedium)
+                            Text(if (delHist.source_path.isBlank()) "同时从磁盘删除本地已下载文件" else "同时删除成品，保留原片和附件", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }

@@ -8,7 +8,13 @@ plugins {
 }
 
 group = "com.w1zard"
-version = "2.0.0"
+version = "3.0.0"
+
+// Compose may otherwise reuse the previous application image after a core-only update.
+tasks.matching { it.name == "createDistributableImpl" }.configureEach {
+    inputs.file(layout.projectDirectory.file("../compose-resources/common/wzcore.exe"))
+        .withPropertyName("wzCoreExecutable")
+}
 
 kotlin {
     jvmToolchain(21)
@@ -33,7 +39,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "WZDownloader"
-            packageVersion = "2.0.0"
+            packageVersion = project.version.toString()
             description = "WZ下载器 - Google Material 3 Expressive 全能多媒体与磁力直链下载器"
             copyright = "Copyright (c) 2026 W1zard. MIT License."
             vendor = "W1zard"
@@ -60,4 +66,14 @@ compose.desktop {
             }
         }
     }
+}
+
+tasks.register<JavaExec>("desktopRegression") {
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("WZRegressionKt")
+    environment("APPDATA", file("build/qa-state").absolutePath)
+    environment("LOCALAPPDATA", file("build/qa-state").absolutePath)
+    systemProperty("java.awt.headless", "true")
+    systemProperty("file.encoding", "UTF-8")
 }

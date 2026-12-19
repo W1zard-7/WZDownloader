@@ -2,8 +2,10 @@
 // 1. 独立模式：直接调用浏览器 chrome.downloads API 下载视频/原图并维护插件自身的任务列表与历史记录
 // 2. 联动模式（可选）：如果本地桌面端软件开启了 127.0.0.1:17890 服务，也可以发送给桌面端下载或合并 4K 音视频
 
+importScripts("capture.js");
 const DESKTOP_API = "http://127.0.0.1:17890";
 const tabVideos = {}; // tabId -> payload
+chrome.tabs?.onRemoved?.addListener(tabId => { delete tabVideos[tabId]; });
 const dlRetryMap = new Map(); // downloadId -> { urls, idx, filename, ext, recId }
 let storageLock = Promise.resolve();
 let dlQueue = Promise.resolve();
@@ -196,8 +198,13 @@ chrome.downloads.onChanged.addListener((delta) => {
     if (!item) return;
     const [dl] = await chrome.downloads.search({ id: delta.id });
     if (dl) {
-      if (dl.state === "interrupted" && dlRetryMap.has(delta.id)) {
-        const retry = dlRetryMap.get(delta.id);
+      if (dl.state === "interrupted" && (dlRetryMap.has(delta.id) || item.retryValue)) {
+        // A service worker can stop while Chrome is still receiving the file.
+        // Recover from the page + choice only, never persist CDN URLs or cookies.
+        const retry = dlRetryMap.get(delta.id) || {
+          urls: [], idx: 0, video:{site:item.site, title:item.title, url:item.url, thumbnail:item.thumbnail},
+          option:{value:item.retryValue, label:item.label}
+        };
         dlRetryMap.delete(delta.id);
         if (dl.error !== "USER_CANCELED") {
           if (retry.idx + 1 < retry.urls.length) {
@@ -215,7 +222,12 @@ chrome.downloads.onChanged.addListener((delta) => {
           // 所有浏览器节点均被 403/401 拒绝且桌面端在线时，自动接力交由桌面端下载
           if ((dl.error === "SERVER_FORBIDDEN" || dl.error === "SERVER_UNAUTHORIZED") && retry.video && retry.option && await checkDesktopOnline()) {
             try {
-              await sendToDesktop(retry.video, retry.option);
+              // Already holding the storage lock. Update the existing record
+              // instead of waiting for addRecord to acquire that same lock.
+              const result = await sendToDesktop(retry.video, retry.option, false, item.id);
+              item.taskId = result?.task_id;
+              delete item.retryValue;
+              item.downloadId = null;
               item.status = "desktop_queued";
               item.mode = "desktop";
               item.error = "";
@@ -225,7 +237,10 @@ chrome.downloads.onChanged.addListener((delta) => {
           }
         }
       }
-      if (dl.state === "complete") dlRetryMap.delete(delta.id);
+      if (dl.state === "complete" || dl.state === "interrupted") {
+        dlRetryMap.delete(delta.id);
+        delete item.retryValue;
+      }
       item.status = dl.state === "complete" ? "completed" : dl.state === "interrupted" ? "error" : dl.paused ? "paused" : "downloading";
       item.downloaded = dl.bytesReceived || 0;
       item.total = dl.totalBytes || item.total || 0;
@@ -240,7 +255,9 @@ async function checkDesktopOnline() {
   try {
     const ctrl = new AbortController();
     setTimeout(() => ctrl.abort(), 900);
-    const r = await fetch(`${DESKTOP_API}/api/ping`, { signal: ctrl.signal });
+    const r = await fetch(DESKTOP_API + "/api/ping" + (
+      chrome.runtime.getManifest?.().version ? "?extension_version=" + encodeURIComponent(chrome.runtime.getManifest().version) : ""
+    ), { signal: ctrl.signal });
     return r.ok;
   } catch (e) {
     return false;
@@ -296,6 +313,7 @@ async function startBrowserDownload(video, option) {
   await addRecord({
     id: "ext_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
     downloadId,
+    retryValue: /^(?:YouTube|Bilibili|Douyin|抖音)$/i.test(video.site || "") ? option.value : undefined,
     mode: "browser",
     site: video.site || "",
     url: video.url,
@@ -311,7 +329,7 @@ async function startBrowserDownload(video, option) {
   return downloadId;
 }
 
-async function sendToDesktop(video, option) {
+async function sendToDesktop(video, option, record = true, requestId = "") {
   const st = await chrome.storage.local.get({ batchSubfolder: true });
   const useSub = option.batchSubfolder !== undefined ? !!option.batchSubfolder : (st.batchSubfolder !== false);
   const items = Array.isArray(option.urls) && option.urls.length > 1
@@ -336,16 +354,18 @@ async function sendToDesktop(video, option) {
         uploader: video.uploader || "",
         value: itemVal,
         label: lbl,
-        direct_url: u,
+        direct_url: video.site === "YouTube" ? "" : u,
         dash_video_url: option.dash_video_url || "",
         dash_audio_url: option.dash_audio_url || "",
         ext: it.ext || option.ext || (isImg ? "jpg" : "mp4"),
+        request_id: requestId ? "ext:" + requestId + "/" + i : "",
         batch_index: bIdx,
         batch_subfolder: useSub
       })
     }).then(x => x.json());
     if (!r || !r.ok) throw new Error((r && r.error) || "桌面端未响应");
     lastRes = r;
+    if (!record) continue;
     await addRecord({
       id: "desk_" + (r.task_id || Date.now()) + "_" + i,
       downloadId: null,
@@ -372,10 +392,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tid = msg.tabId || (sender.tab && sender.tab.id);
     if (tid && msg.payload) {
       tabVideos[tid] = msg.payload;
-      const cnt = (msg.payload.options && msg.payload.options.length) || 0;
+      const cnt = msg.payload.needsYouTubeParse ? "YT" : msg.payload.options?.length || 0;
       chrome.action.setBadgeText({ tabId: tid, text: cnt ? String(cnt) : "" });
       chrome.action.setBadgeBackgroundColor({ tabId: tid, color: "#7c5cff" });
-      fetch(`${DESKTOP_API}/api/cache_media`, {
+      if (!msg.payload.needsYouTubeParse) fetch(`${DESKTOP_API}/api/cache_media`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(msg.payload)

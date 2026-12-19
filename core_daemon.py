@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-WZ下载器无界面守护内核 (wzcore) v2.0.0 —— 0 WebView · yt-dlp & aria2 双引擎本地 REST 服务
+WZ下载器无界面守护内核 (wzcore) v3.0.0 —— 0 WebView · yt-dlp & aria2 双引擎本地 REST 服务
 功能：视频/图集解析 · 任意文件直链高速下载 · 磁力链接 (Magnet) / BT种子 · 迅雷专用链解码 · 多任务队列
 """
 import os
@@ -10,12 +10,9 @@ import html
 import json
 import time
 import uuid
-import glob
 import base64
 import shutil
 import socket
-import hashlib
-import zipfile
 import mimetypes
 import zipimport
 import itertools
@@ -27,6 +24,17 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+from media_lists import SelectionStore, bili_video, youtube_playlist, youtube_video_id
+from pathlib import Path
+import component_check
+import history_extras
+import transfer_handoff
+import transfer_plan as plan
+from transfer_files import InvalidRange, discard_stage, prepare_stage, publish, receive_media, workdir
+from transfer_options import Bandwidth, NEW_SETTINGS, edit_options, finalize_video, latest_release, output_dir
+from core_update import UPDATE_LOCK, check_update, stage_update, version_tuple
+from youtube_support import download_youtube, is_youtube, js_runtimes
+
 # 无控制台 exe 下 stdout/stderr 为 None，yt-dlp 写输出会崩溃
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -34,8 +42,9 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 APP_NAME = "WZDownloader"
-APP_VERSION = "2.0.0"
-APP_UPDATED = "2026-12-15"
+APP_VERSION = "3.0.0"
+API_PROTOCOL = 2
+APP_UPDATED = "2026-12-20"
 APP_AUTHOR = "W1zard"
 APP_AUTHOR_URL = "https://github.com/W1zard-7"
 APP_REPO_URL = "https://github.com/W1zard-7/WZDownloader"
@@ -48,7 +57,9 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
 TASKS_FILE = os.path.join(DATA_DIR, "tasks.json")
 EXT_DIR = os.path.join(DATA_DIR, "browser-extension")
-YTDLP_OVERRIDE = os.path.join(DATA_DIR, "yt_dlp_core.whl")
+# A legacy stand-alone wheel cannot supply the EJS release it requires.
+YTDLP_OVERRIDE = os.path.join(DATA_DIR, "yt_dlp_bundle.zip")
+YTDLP_PENDING = YTDLP_OVERRIDE + ".pending"
 TRACKERS_FILE = os.path.join(DATA_DIR, "bt_trackers.txt")
 DHT_FILE = os.path.join(DATA_DIR, "dht.dat")
 LOCAL_PORT = 17890
@@ -75,39 +86,44 @@ _migrate_legacy_data()
 
 
 class _ZipPkgFinder(importlib.abc.MetaPathFinder):
-    """优先从数据目录的 yt_dlp_core.whl 加载热更新内核（兼容 PyInstaller FrozenImporter）"""
-    def __init__(self, pkg, zpath):
-        self.pkg = pkg
+    """Limit the override to these two packages. Submodules use their package path."""
+    def __init__(self, zpath):
         self.zi = zipimport.zipimporter(zpath)
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == self.pkg or fullname.startswith(self.pkg + "."):
+        if fullname in ("yt_dlp", "yt_dlp_ejs"):
             return self.zi.find_spec(fullname, target)
         return None
 
 
 YTDLP_USING_OVERRIDE = False
+if os.path.isfile(YTDLP_PENDING):
+    try:
+        os.replace(YTDLP_PENDING, YTDLP_OVERRIDE)
+    except OSError:
+        pass
 if os.path.isfile(YTDLP_OVERRIDE):
     _finder = None
     try:
-        _finder = _ZipPkgFinder("yt_dlp", YTDLP_OVERRIDE)
+        _finder = _ZipPkgFinder(YTDLP_OVERRIDE)
         sys.meta_path.insert(0, _finder)
         import yt_dlp
-        _ = yt_dlp.version.__version__
+        import yt_dlp_ejs
+        from yt_dlp_ejs.yt import solver
+        from yt_dlp.extractor.youtube.jsc._builtin.vendor._info import VERSION
+        if (version_tuple(yt_dlp.version.__version__) < (2026, 12, 12)
+                or VERSION != yt_dlp_ejs.version or not solver.lib() or not solver.core()):
+            raise ImportError("Incompatible yt-dlp bundle")
         YTDLP_USING_OVERRIDE = True
     except Exception:
         if _finder and _finder in sys.meta_path:
             sys.meta_path.remove(_finder)
         for _k in list(sys.modules):
-            if _k == "yt_dlp" or _k.startswith("yt_dlp."):
-                sys.modules.pop(_k, None)
-        try:
-            os.remove(YTDLP_OVERRIDE)
-        except OSError:
-            pass
-        import yt_dlp
-else:
-    import yt_dlp
+            if _k.split(".", 1)[0] in ("yt_dlp", "yt_dlp_ejs"):
+                del sys.modules[_k]
+
+import yt_dlp
+import yt_dlp_ejs
 
 import imageio_ffmpeg
 
@@ -116,7 +132,11 @@ _BUNDLED_ARIA2 = os.path.join(BASE_DIR, "bin", "aria2c.exe")
 ARIA2C = _BUNDLED_ARIA2 if os.path.isfile(_BUNDLED_ARIA2) else (shutil.which("aria2c") or _BUNDLED_ARIA2)
 
 DEFAULT_SETTINGS = {
+    **NEW_SETTINGS,
     "save_dir": os.path.join(os.path.expanduser("~"), "Downloads"),
+    "use_last_dir": False,
+    "last_download_dir": "",
+    "favorite_dirs": [],
     "proxy_mode": "auto",      # auto / none / system / custom
     "proxy_custom": "http://127.0.0.1:7890",
     "max_concurrent": 2,
@@ -198,7 +218,7 @@ FILENAME_TEMPLATES = {
 }
 CLIP_URL_RE = re.compile(
     r"https?://(?:[\w-]+\.)?(?:"
-    r"douyin\.com|iesdouyin\.com|bilibili\.com|b23\.tv|t\.bilibili\.com|"
+    r"douyin\.com|iesdouyin\.com|bilibili\.com|b23\.tv|bili2233\.cn|"
     r"youtube\.com|youtu\.be|x\.com|twitter\.com|instagram\.com|"
     r"xiaohongshu\.com|xhslink\.com|kuaishou\.com|weibo\.com|tiktok\.com"
     r")/[^\s<>\"'，。！？、）】\]]*",
@@ -374,6 +394,13 @@ def decode_special_link(url):
     return u
 
 
+def _trim_shared_link(s):
+    s = s.rstrip("，。！？、,.;!）】")
+    while s.endswith(")") and s.count(")") > s.count("("):
+        s = s[:-1]
+    return s
+
+
 def extract_url_from_text(text):
     """从粘贴文本中提取 http(s)/ftp(s)/magnet/thunder/flashget/qqdl 链接或本地 .torrent 路径，并自动解码专用链"""
     s = (text or "").strip()
@@ -385,11 +412,11 @@ def extract_url_from_text(text):
     m = re.search(
         r"(?:magnet:\?xt=urn:[^\s\"'<>，。！？、）】\]]+"
         r"|(?:thunder|flashget|qqdl)://[A-Za-z0-9+/=%&_=-]+/?"
-        r"|(?:https?|ftps?)://[^\s\u4e00-\u9fff\"'<>]+)",
+        r"|(?:https?|ftps?)://[^\s\"'<>，。！？、】]+)",
         s,
         re.I,
     )
-    extracted = m.group(0).rstrip("，。！？、,.;!)）】") if m else unquoted
+    extracted = _trim_shared_link(m.group(0)) if m else unquoted
     return decode_special_link(extracted)
 
 
@@ -458,6 +485,9 @@ def _extract_clip_candidate(text):
     s = (text or "").strip()
     if not s or len(s) > 4096:
         return None
+    # A selection from a browser address bar can omit the scheme.
+    if re.match(r"(?:(?:www|m|t)\.)?(?:bilibili\.com|b23\.tv|bili2233\.cn)/\S", s, re.I):
+        s = "https://" + s
     m_mag = re.search(r"magnet:\?xt=urn:btih:[A-Za-z0-9]{20,}[^\s<>\"'，。！？、）】\]]*", s, re.I)
     if m_mag:
         return {"url": m_mag.group(0), "direct": True}
@@ -472,7 +502,10 @@ def _extract_clip_candidate(text):
     m_http = re.search(r"(?:https?|ftps?)://[^\s<>\"'，。！？、）】\]]+", s, re.I)
     if m_http:
         u = m_http.group(0).rstrip(".,;:!?)")
-        ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlsplit(u).path or ""))[1].lower()
+        try:
+            ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlsplit(u).path or ""))[1].lower()
+        except ValueError:
+            return None
         if ext in STATIC_DIRECT_EXTS or ext == ".torrent":
             return {"url": u, "direct": True}
     return None
@@ -531,6 +564,11 @@ def resolve_douyin_aweme_id(url):
     raise ValueError("未能解析该抖音分享链接，请确认链接是否完整有效")
 
 
+def _clipboard_sequence():
+    import ctypes
+    return ctypes.windll.user32.GetClipboardSequenceNumber() & 0xFFFFFFFF
+
+
 def get_clipboard_text():
     import ctypes
     from ctypes import wintypes
@@ -540,14 +578,16 @@ def get_clipboard_text():
     kernel32.GlobalLock.restype = wintypes.LPVOID
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     if not user32.OpenClipboard(None):
-        return ""
+        return None  # Busy. Leave the sequence unconsumed so the monitor can retry.
     try:
+        if not user32.IsClipboardFormatAvailable(13):
+            return ""
         h = user32.GetClipboardData(13)  # CF_UNICODETEXT
         if not h:
-            return ""
+            return None
         p = kernel32.GlobalLock(h)
         if not p:
-            return ""
+            return None
         try:
             return ctypes.wstring_at(p)
         finally:
@@ -573,10 +613,12 @@ class Aria2Engine:
         self._mgr = mgr
         self._lock = threading.Lock()
         self._proc = None
+        self._closed = False
         self._port = None
         self._secret = uuid.uuid4().hex
         self._direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._version_cache = ""
+        self.configured_trackers = 0
 
     def get_version(self):
         if self._version_cache:
@@ -591,10 +633,28 @@ class Aria2Engine:
             )
             first = (r.stdout.decode("utf-8", "ignore").splitlines() or [""])[0]
             m = re.search(r"aria2 version\s+([\d.]+)", first, re.I)
-            self._version_cache = m.group(1) if m else "1.37.0"
+            self._version_cache = m.group(1) if m else "未知"
         except Exception:
-            self._version_cache = "1.37.0"
+            self._version_cache = "不可用"
         return self._version_cache
+
+    @staticmethod
+    def tracker_config(entries):
+        # Use the same list on launch and hot reload. Bound very long custom lists.
+        selected, length = [], 0
+        for item in entries:
+            if len(selected) == 128 or length + len(item) + 1 > 20000:
+                break
+            if "," not in item and not any(ch.isspace() for ch in item):
+                selected.append(item)
+                length += len(item) + 1
+        return selected
+
+    def tracker_stats(self):
+        entries = self.load_trackers()
+        running = bool(self._proc is not None and self._proc.poll() is None and self._port)
+        return dict(tracker_count=len(entries), tracker_configured=self.configured_trackers if running else 0,
+                    tracker_planned=len(self.tracker_config(entries)), tracker_running=running)
 
     def load_trackers(self):
         seen = []
@@ -626,13 +686,16 @@ class Aria2Engine:
 
     def ensure_started(self):
         with self._lock:
+            if self._closed:
+                raise TaskAborted("pause")
             if self._proc is not None and self._proc.poll() is None and self._port:
                 return
             if not os.path.isfile(ARIA2C):
                 raise RuntimeError("未找到内置 aria2c 下载引擎 (bin/aria2c.exe)")
             self._port = self._pick_free_port()
             stop_seed = bool(self._mgr.settings.get("bt_stop_seeding", True))
-            trackers_csv = ",".join(self.load_trackers()[:60])
+            entries = self.tracker_config(self.load_trackers())
+            trackers_csv = ",".join(entries)
             cmd = [
                 ARIA2C,
                 "--enable-rpc=true",
@@ -642,6 +705,8 @@ class Aria2Engine:
                 f"--stop-with-process={os.getpid()}",
                 "--disable-ipv6=true",
                 "--continue=true",
+                "--auto-save-interval=3",
+                f"--max-overall-download-limit={int(self._mgr.settings.get('limit_kib', 0)) * 1024}",
                 "--max-connection-per-server=16",
                 "--split=16",
                 "--min-split-size=1M",
@@ -683,6 +748,7 @@ class Aria2Engine:
                     v = self._rpc_unlocked("aria2.getVersion")
                     if isinstance(v, dict) and v.get("version"):
                         self._version_cache = str(v["version"])
+                    self.configured_trackers = len(entries)
                     return
                 except Exception as e:
                     last_err = e
@@ -712,7 +778,7 @@ class Aria2Engine:
             except RuntimeError:
                 raise
             except Exception:
-                raise RuntimeError(f"aria2 RPC HTTP {he.code}")
+                raise RuntimeError(f"aria2 RPC HTTP {he.code}") from he
         resp = json.loads(raw)
         if "error" in resp:
             raise RuntimeError((resp["error"] or {}).get("message") or str(resp["error"]))
@@ -745,7 +811,8 @@ class Aria2Engine:
         openers = []
         if proxy:
             openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
-        openers.append(self._direct_opener)
+        if not proxy or self._mgr.settings.get("proxy_mode") == "auto":
+            openers.append(self._direct_opener)
         fetched = []
         last_err = None
         for src in sources:
@@ -767,30 +834,51 @@ class Aria2Engine:
         for t in (*fetched, *DEFAULT_BT_TRACKERS):
             if t not in merged:
                 merged.append(t)
-        with open(TRACKERS_FILE, "w", encoding="utf-8") as f:
-            f.write("\n".join(merged) + "\n")
-        with self._lock:
-            running = self._proc is not None and self._proc.poll() is None and self._port
-        if running:
-            try:
-                self._rpc_unlocked("aria2.changeGlobalOption", [{"bt-tracker": ",".join(merged[:80])}])
-            except Exception:
-                pass
-        return {"ok": True, "count": len(merged), "msg": f"已更新并激活 {len(merged)} 条公共 BT Tracker 加速节点！"}
+        configured = self.tracker_config(merged)
+        try:
+            with self._lock:
+                store = Path(TRACKERS_FILE)
+                tmp = store.with_suffix(".txt.new")
+                tmp.write_text("\n".join(merged) + "\n", encoding="utf-8")
+                tmp.replace(store)
+                running = bool(self._proc is not None and self._proc.poll() is None and self._port)
+                if running:
+                    result = self._rpc_unlocked("aria2.changeGlobalOption", [{"bt-tracker": ",".join(configured)}])
+                    if result != "OK":
+                        raise RuntimeError("引擎未确认本次配置")
+                    self.configured_trackers = len(configured)
+        except OSError as err:
+            return {"ok": False, "error": f"更新 Tracker 失败：{clean_error(err)}", **self.tracker_stats()}
+        except Exception as err:
+            return {"ok": False, "error": f"列表已保存，引擎应用失败，下次启动时重试。{clean_error(err)}",
+                    **self.tracker_stats()}
+        status = "已配置" if running else "引擎下次启动时配置"
+        return {"ok": True, "count": len(merged), **self.tracker_stats(),
+                "msg": f"已收录 {len(merged)} 条 Tracker，{status} {len(configured)} 条。"}
 
     def shutdown(self):
         with self._lock:
+            self._closed = True
             proc = self._proc
             self._proc = None
-        if proc is not None and proc.poll() is None:
+            if proc is None or proc.poll() is not None:
+                return
+            # Pause first so that aria2 flushes the disk cache and writes the
+            # completed pieces to its control file before the process exits.
+            try:
+                self._rpc_unlocked("aria2.forcePauseAll")
+                for _ in range(20):
+                    if not self._rpc_unlocked("aria2.tellActive", [["gid"]]):
+                        break
+                    time.sleep(.05)
+            except (OSError, RuntimeError, ValueError):
+                pass
             try:
                 self._rpc_unlocked("aria2.forceShutdown")
-            except Exception:
-                pass
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+                proc.wait(timeout=1.5)
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+                if proc.poll() is None:
+                    proc.terminate()
 
 
 # ---------------- 核心 ----------------
@@ -800,14 +888,29 @@ class Manager:
         self.dy_lock = threading.Lock()
         self._dy_win = None
         self.settings = {**DEFAULT_SETTINGS, **load_json(SETTINGS_FILE, {})}
+        self.settings["favorite_dirs"] = plan.clean_favorites(self.settings.get("favorite_dirs"))
         self.history = load_json(HISTORY_FILE, [])
+        self.history_revision = uuid.uuid4().hex
+        if not self.settings["last_download_dir"]:
+            # Existing installations can reuse the previous save folder immediately.
+            for item in self.history:
+                path = item.get("path") or ""
+                if os.path.isabs(path) and not item.get("download_files"):
+                    self.settings["last_download_dir"] = os.path.dirname(path)
+                    break
         self.tasks = []  # 有序
         self.parsed = {}  # url -> 精简信息
         self.toasts = []
         self.pending_clip = None
-        self.pending_parse_url = ""
-        self._last_clip_text = ""
-        self._clip_armed = False
+        self.parse_inbox = []
+        self.event_batch = None
+        self.submissions = {}
+        self.extra_jobs = set()
+        self.observed_extension = ""
+        self.publish_lock = threading.Lock()
+        self.conversion_slots = threading.BoundedSemaphore(1)
+        self._clip_sequence = None
+        self._clip_generation = 0
         self.focus_seq = 0
         self.notifications = []
         self._notify_cb = self._push_notification
@@ -815,7 +918,16 @@ class Manager:
         self._dy_proc = None
         self._dy_port = None
         self.aria2 = Aria2Engine(self)
+        self.bandwidth = Bandwidth(self)
+        self.selections = SelectionStore(self, DATA_DIR)
+        self.stopping = False
+        self.completed_seq = self.cancel_seq = self.importing = 0
+        completed_ids = {row["id"] for row in self.history if row.get("id")}
         for t in load_json(TASKS_FILE, []):
+            if t.get("id") in completed_ids:
+                continue
+            t["files"] = t.get("files") or []
+            t.update(speed=0, eta=None, phase="")
             # 上次未完成的任务恢复为暂停
             if t.get("status") in ("queued", "downloading", "processing", "paused"):
                 t.update(status="paused", speed=0, eta=None, flag=None)
@@ -823,30 +935,74 @@ class Manager:
             elif t.get("status") == "error":
                 t["flag"] = None
                 self.tasks.append(t)
+        for task in list(self.tasks):
+            if task.get("request_id"):
+                self.submissions[task["request_id"]] = task["id"]
+            if task.get("pending_history"):
+                try:
+                    self._commit_history(task, recovered=True)
+                except (OSError, RuntimeError):
+                    task.update(status="error", error="文件已保存，等待恢复下载记录。请重试。")
         threading.Thread(target=self._clipboard_loop, daemon=True).start()
 
+    @property
+    def pending_parse_url(self):
+        return self.parse_inbox[0] if self.parse_inbox else ""
+
+    @pending_parse_url.setter
+    def pending_parse_url(self, url):
+        with self.lock:
+            if url:
+                self.parse_inbox.append(url)
+
+    def _events(self, ack):
+        # Polling owns delivery. Snapshots and lost HTTP responses cannot consume events.
+        if self.event_batch and ack == self.event_batch["event_id"]:
+            self.event_batch = None
+        if not self.event_batch and (self.toasts or self.notifications or self.parse_inbox):
+            self.event_batch = dict(event_id=uuid.uuid4().hex, toasts=self.toasts,
+                                    notifications=self.notifications, parse_urls=self.parse_inbox,
+                                    pending_parse_url=self.pending_parse_url)
+            self.toasts, self.notifications, self.parse_inbox = [], [], []
+        return self.event_batch or dict(event_id="", toasts=[], notifications=[], parse_urls=[], pending_parse_url="")
+
+
     def _clipboard_loop(self):
-        """剪贴板监听线程（仅在设置开启时轮询，检测支持的媒体链接）"""
-        while True:
-            time.sleep(1.1)
-            if not self.settings.get("clipboard_monitor"):
-                self._clip_armed = False
-                continue
+        while not self.stopping:
             try:
-                txt = (get_clipboard_text() or "").strip()
-            except Exception:
-                continue
-            if not self._clip_armed:
-                self._last_clip_text = txt
-                self._clip_armed = True
-                continue
-            if not txt or txt == self._last_clip_text:
-                continue
-            self._last_clip_text = txt
-            cand = _extract_clip_candidate(txt)
-            if cand:
-                with self.lock:
-                    self.pending_clip = {"url": cand["url"], "direct": cand["direct"], "ts": time.time()}
+                self._poll_clipboard()
+            except (OSError, AttributeError, ValueError):
+                # A failed clipboard read must not terminate monitoring.
+                pass
+            time.sleep(0.25 if self.settings.get("clipboard_monitor") else 0.5)
+
+    def _poll_clipboard(self):
+        with self.lock:
+            if self.settings.get("clipboard_monitor") is not True:
+                return
+            generation = self._clip_generation
+            previous = self._clip_sequence
+        sequence = _clipboard_sequence()
+        if sequence == previous:
+            return
+        # Opening a clipboard owned by another process may block. Never hold the queue lock here.
+        text = get_clipboard_text()
+        if text is None or _clipboard_sequence() != sequence:
+            return
+        candidate = _extract_clip_candidate(text)
+        with self.lock:
+            if generation != self._clip_generation or not self.settings.get("clipboard_monitor"):
+                return
+            self._clip_sequence = sequence
+            self.pending_clip = {**candidate, "ts": time.time()} if candidate else None
+
+    def set_clipboard_monitor(self, enabled):
+        with self.lock:
+            if enabled != self.settings.get("clipboard_monitor"):
+                self._clip_generation += 1
+                self._clip_sequence = None
+                self.pending_clip = None
+                self.settings["clipboard_monitor"] = enabled
 
     def _push_notification(self, title, body):
         with self.lock:
@@ -856,9 +1012,10 @@ class Manager:
         with self.lock:
             self.focus_seq += 1
 
-    def dismiss_clip(self):
+    def dismiss_clip(self, ts=None):
         with self.lock:
-            self.pending_clip = None
+            if ts is None or (self.pending_clip and self.pending_clip["ts"] == ts):
+                self.pending_clip = None
 
     def _notify_complete(self, title):
         if not self.settings.get("notify_on_complete", True) or not self._notify_cb:
@@ -877,11 +1034,48 @@ class Manager:
     def _save_tasks(self):
         keep = ("id", "url", "title", "thumbnail", "uploader", "label", "choice", "out_dir",
                 "status", "progress", "downloaded", "total", "error", "files", "created_at",
-                "direct_urls", "dash_video_url", "dash_audio_url", "aria2_out", "bt_root_dir")
-        save_json(TASKS_FILE, [{k: t.get(k) for k in keep} for t in self.tasks])
+                "direct_urls", "dash_video_url", "dash_audio_url", "aria2_out", "bt_root_dir",
+                "batch_index", "batch_subfolder", "select_files", "filename", "transcode", "clip",
+                "stage_key", "pending_history", "request_id", "subtitle_warning", "source_url",
+                "error_stage", "retry_preset", "retry_destination", "estimate_size")
+        save_json(TASKS_FILE, [{k: t.get(k) for k in keep} for t in self.tasks if not t.get("_capture")])
+
+    def prepare_shutdown(self):
+        with self.lock:
+            if self.stopping:
+                return
+            self.stopping = True
+            for t in self.tasks:
+                if t["status"] in ACTIVE and not t.get("flag"):
+                    t["flag"] = "pause"
+            self._save_tasks()
+
+    def monitor_transfers(self):
+        last_save = 0.0
+        while not self.stopping:
+            try:
+                self.bandwidth.sync()
+                now = time.monotonic()
+                with self.lock:
+                    expired = [t["id"] for t in self.tasks if t.get("_capture") and now >= t["_capture_until"]]
+                for tid in expired:
+                    self.cancel(tid)
+                if now - last_save >= 3:
+                    with self.lock:
+                        if any(t["status"] in ACTIVE for t in self.tasks):
+                            self._save_tasks()
+                    last_save = now
+            except (OSError, RuntimeError, ValueError):
+                self.bandwidth.last_aria = None
+            time.sleep(.5)
 
     def _save_history(self):
         save_json(HISTORY_FILE, self.history[:1000])
+        self.history_revision = uuid.uuid4().hex
+        old = self.history[1000:]
+        del self.history[1000:]
+        for row in old:
+            self.selections.cleanup_cache(row)
 
     def toast(self, text, kind="info"):
         with self.lock:
@@ -917,6 +1111,11 @@ class Manager:
         proxy = self.pick_proxy(url)
         ck = self._cookie_opts()
         merged = {**ck, **opts, "proxy": proxy}
+        if is_youtube(url):
+            runtimes = js_runtimes()
+            if not runtimes:
+                raise RuntimeError("缺少 YouTube 解析环境，请使用完整发布包或安装 Node.js 22+")
+            merged.update(js_runtimes=runtimes, no_warnings=False)
         try:
             with yt_dlp.YoutubeDL(merged) as ydl:
                 return action(ydl)
@@ -931,13 +1130,15 @@ class Manager:
                 try:
                     with yt_dlp.YoutubeDL(no_ck) as ydl:
                         return action(ydl)
+                except TaskAborted:
+                    raise
                 except Exception as e2:
                     e = e2
                     merged = no_ck
             if proxy and is_proxy_error(e) and self.settings.get("proxy_mode") == "auto":
                 with yt_dlp.YoutubeDL({**merged, "proxy": ""}) as ydl:
                     return action(ydl)
-            raise
+            raise e
 
     # ---- 抖音专用解析与下载 (零 WebView：移动端 SSR + 纯后台 Headless Chromium CDP 双通道) ----
     def _ws_cdp_call(self, ws_url, commands, wait_expr=None, timeout=12.0):
@@ -1217,8 +1418,8 @@ class Manager:
             })
             stream_map[val] = item["urls"]
         options.append({"value": "a:mp3", "label": "MP3", "sub": "仅音频 320k", "size": 0, "kind": "audio"})
-        options.append({"value": "a:m4a", "label": "M4A", "sub": "仅音频 原始音质", "size": 0, "kind": "audio"})
-        options.append({"value": "a:flac", "label": "FLAC", "sub": "仅音频 无损", "size": 0, "kind": "audio"})
+        options.append({"value": "a:m4a", "label": "M4A", "sub": "仅音频 · AAC 192k", "size": 0, "kind": "audio"})
+        options.append({"value": "a:flac", "label": "FLAC", "sub": "仅音频 · FLAC", "size": 0, "kind": "audio"})
         cover_urls = (vid.get("cover") or {}).get("url_list") or (vid.get("origin_cover") or {}).get("url_list") or []
         thumb = cover_urls[0] if cover_urls else ""
         if thumb.startswith("http://"):
@@ -1263,7 +1464,7 @@ class Manager:
         duration = 0
         photo_idx = 0
 
-        for md in media_list:
+        for position, md in enumerate(media_list, 1):
             if not isinstance(md, dict):
                 continue
             m_thumb = md.get("media_url_https") or md.get("media_url") or ""
@@ -1291,6 +1492,9 @@ class Manager:
                     est_size = int((br / 8) * (dur_ms / 1000)) if (br and dur_ms) else 0
                     label = RES_NAMES.get(short, f"{short}P") if short <= 4320 else "高清MP4"
                     val = f"v:{short}"
+                    if len(media_list) > 1:
+                        val += f"_p{position}"
+                        label = f"P{position} · {label}"
                     options.append({
                         "value": val,
                         "label": label,
@@ -1662,7 +1866,7 @@ class Manager:
                 cur = best.get(short)
                 if not cur or size > cur["size"]:
                     best[short] = {"size": size, "fps": int(f.get("fps") or 0), "w": w or short, "h": h}
-            for p_short, p_url in direct_prog.items():
+            for p_short in direct_prog:
                 if p_short not in best:
                     best[p_short] = {"size": 0, "fps": 30, "w": p_short, "h": p_short}
 
@@ -1699,7 +1903,7 @@ class Manager:
                     })
                     stream_map["img:cover"] = [thumb]
                 options.append({"value": "a:mp3", "label": "MP3", "sub": "仅音频 320k", "size": 0, "kind": "audio", "thumbnail": thumb})
-                options.append({"value": "a:m4a", "label": "M4A", "sub": "仅音频 原始音质", "size": 0, "kind": "audio", "thumbnail": thumb})
+                options.append({"value": "a:m4a", "label": "M4A", "sub": "仅音频 · M4A", "size": 0, "kind": "audio", "thumbnail": thumb})
             elif t_url:
                 options.append({
                     "value": "img:1",
@@ -1998,8 +2202,8 @@ class Manager:
                 return cached
             try:
                 return self._parse_instagram_ydl(url)
-            except Exception:
-                raise ValueError("Instagram 快拍 (Stories) 需要登录态，请先在已安装插件的浏览器中打开该快拍页面，即可在插件或软件端直接下载")
+            except Exception as exc:
+                raise ValueError("Instagram 快拍 (Stories) 需要登录态，请先在已安装插件的浏览器中打开该快拍页面，即可在插件或软件端直接下载") from exc
         is_ig = bool(re.search(r"instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv)/[A-Za-z0-9_-]+", url, re.I))
         if is_ig:
             return self._parse_instagram_ydl(url)
@@ -2035,7 +2239,7 @@ class Manager:
             cur = best.get(short)
             if not cur or size > cur["size"]:
                 best[short] = {"size": size, "fps": int(f.get("fps") or 0), "w": w or short, "h": h}
-        for p_short, p_url in direct_prog.items():
+        for p_short in direct_prog:
             if p_short not in best:
                 best[p_short] = {"size": 0, "fps": 30, "w": p_short, "h": p_short}
         if not best and is_ig:
@@ -2057,8 +2261,8 @@ class Manager:
                 opt["direct_url"] = fallback_direct
             options.append(opt)
         options.append({"value": "a:mp3", "label": "MP3", "sub": "仅音频 320k", "size": 0, "kind": "audio"})
-        options.append({"value": "a:m4a", "label": "M4A", "sub": "仅音频 原始音质", "size": 0, "kind": "audio"})
-        options.append({"value": "a:flac", "label": "FLAC", "sub": "仅音频 无损", "size": 0, "kind": "audio"})
+        options.append({"value": "a:m4a", "label": "M4A", "sub": "仅音频 · M4A", "size": 0, "kind": "audio"})
+        options.append({"value": "a:flac", "label": "FLAC", "sub": "仅音频 · FLAC", "size": 0, "kind": "audio"})
         thumb = info.get("thumbnail") or ""
         if thumb.startswith("http://"):
             thumb = "https://" + thumb[7:]
@@ -2073,6 +2277,8 @@ class Manager:
             "extractor": info.get("extractor_key") or "",
             "options": options,
         }
+        if bili_video(url) and "p" in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query):
+            data["url"] = url  # Some extractors omit the selected part in webpage_url.
         self.parsed[data["url"]] = data
         self.parsed[url] = data
         return data
@@ -2186,16 +2392,14 @@ class Manager:
         return {"mode": "media_page", "url": u}
 
     def _pick_unique_out_name(self, out_dir, filename):
-        """为新直链任务挑选不覆盖已有完成文件的文件名（保留 .aria2 断点续传兼容性）"""
+        """为新直链任务挑选不覆盖已有完成文件的文件名（未确认归属的旧断点也视为占用）"""
         clean = _sanitize_filename(filename)
         root, ext = os.path.splitext(clean)
         cand = clean
         idx = 1
         while True:
             full = os.path.join(out_dir, cand)
-            if not os.path.exists(full):
-                return cand
-            if os.path.exists(full + ".aria2"):
+            if not any(os.path.lexists(full + suffix) for suffix in ("", ".aria2", ".part")):
                 return cand
             cand = f"{root} ({idx}){ext}"
             idx += 1
@@ -2204,7 +2408,8 @@ class Manager:
         """将直链文件、磁力链接或 .torrent 种子直接加入下载队列立即开下"""
         mode = target["mode"]
         url = target["url"]
-        out_dir = self.settings["save_dir"]
+        out_dir = target.get("destination") or output_dir(self.settings, filename=target.get("filename", "") if mode == "direct_file" else "")
+        plan.require_storage(self, out_dir, target.get("size"), "aria2", explicit=bool(target.get("destination")))
         os.makedirs(out_dir, exist_ok=True)
         aria2_out = ""
         if mode == "direct_file":
@@ -2247,43 +2452,89 @@ class Manager:
             "dash_video_url": "",
             "dash_audio_url": "",
             "aria2_out": aria2_out,
+            "estimate_size": int(target.get("size") or 0),
             "bt_root_dir": "",
+            "select_files": target.get("select_files", []),
+            "source_url": target.get("source_url", ""),
+            "_capture": target.get("capture", ""),
+            "_capture_size": target.get("size", 0),
+            "_capture_until": target.get("deadline", 0),
         }
         with self.lock:
+            if aria2_out:
+                # Another browser event may have reserved the same path before
+                # aria2 has created it on disk.
+                reserved = {os.path.normcase(p) for task in self.tasks for p in task.get("files", [])}
+                stem, suffix = os.path.splitext(aria2_out)
+                n = 0
+                while os.path.normcase(t["files"][0]) in reserved or (n and os.path.exists(t["files"][0])):
+                    n += 1
+                    title = f"{stem} ({n}){suffix}"
+                    t.update(title=title, aria2_out=title, files=[os.path.join(out_dir, title)])
             self.tasks.append(t)
-            self._save_tasks()
+            try:
+                self._save_tasks()
+            except Exception:
+                self.tasks.remove(t)
+                raise
         self.schedule()
         return t["id"], title, label
 
-    def smart_submit(self, raw_input):
-        """统一智能入口：直链 / 磁力 / 迅雷链 / 种子直接入队开下；视频平台网页返回画质解析结果"""
+    def smart_submit(self, raw_input, request_id="", history_id="", force_copy=False, destination=""):
+        """当前视频优先。仅 BT 和没有指定视频的列表链接直接进入选择器。"""
+        if history_id:
+            cached = self.selections.from_history(history_id, raw_input, request_id)
+            if cached:
+                return cached
         target = self.classify_target(raw_input, allow_probe=True)
-        if target["mode"] in ("magnet", "torrent", "direct_file"):
-            tid, title, label = self.add_aria2_task(target)
+        url = target["url"]
+        has_list = youtube_playlist(url)
+        video_id = youtube_video_id(url) if has_list else ""
+        if target["mode"] in ("magnet", "torrent") or (has_list and not video_id):
+            return self.selections.preview(target, request_id)
+        if target["mode"] == "direct_file":
+            if not force_copy and (duplicate := plan.duplicate(self, dict(url=url, choice="aria2:direct"))):
+                return {"ok": True, "mode": "duplicate", "duplicate": duplicate, "url": url}
+            tid, title, label = self.add_aria2_task({**target, "destination": destination})
             return {"ok": True, "mode": "direct_started", "kind": target["mode"], "task_id": tid, "title": title, "label": label}
         try:
-            d = dict(self.parse(target["url"]))
+            video_url = "https://www.youtube.com/watch?v=" + video_id if video_id else url
+            d = dict(self.parse(video_url))
             d.pop("_dy_streams", None)
+            # Return the single video immediately. Playlist lookup has its own read-only endpoint.
+            if video_id:
+                d.update(playlist_url=url, playlist_known=True)
+            elif bili_video(url):
+                d["playlist_url"] = url
+            elif urllib.parse.urlsplit(url).hostname in ("b23.tv", "bili2233.cn"):
+                d["playlist_url"] = d.get("url") or url
             return {"ok": True, "mode": "parsed", "data": d}
         except Exception as e:
             # 兜底：若 yt-dlp 报 Unsupported URL，再强制探测一次是否为重定向直链文件
             if "unsupported url" in str(e).lower():
                 probed = self._probe_http_file(target["url"], timeout=6.0)
                 if probed:
-                    tid, title, label = self.add_aria2_task(probed)
+                    tid, title, label = self.add_aria2_task({**probed, "destination": destination})
                     return {"ok": True, "mode": "direct_started", "kind": probed["mode"], "task_id": tid, "title": title, "label": label}
             return {"ok": False, "error": clean_error(e)}
 
     # ---- 任务操作 ----
     def add_task(self, url, value, label, direct_url="", custom_title="", batch_index=0, batch_subfolder=None,
-                 dash_video_url="", dash_audio_url=""):
+                 dash_video_url="", dash_audio_url="", edits=None, destination="", request_id="", force_copy=False):
+        if destination:
+            if not isinstance(destination, str) or not os.path.isabs(destination) or not os.path.isdir(destination):
+                raise ValueError("所选保存文件夹不可用，请重新选择")
+            destination = os.path.normpath(destination)
         p = self.parsed.get(url) or self.parsed.get(url.rstrip("/")) or self.parsed.get(url.rstrip("/") + "/") or {}
+        edits = edit_options(edits or {}, value, p.get("duration") or 0)
         streams = p.get("_dy_streams") or {}
         use_sub = bool(self.settings.get("batch_subfolder", True)) if batch_subfolder is None else bool(batch_subfolder)
         if value == "img:all" and not direct_url:
             sub_opts = [
                 o for o in (p.get("options") or [])
                 if o.get("value") and o.get("value") != "img:all" and not str(o.get("value")).startswith("a:") and o.get("direct_url")
+                and (not re.search(r"(?:x\.com|twitter\.com)/[^/]+/status/", url, re.I)
+                     or o["value"].startswith("img:"))
             ]
             if sub_opts:
                 first_id = ""
@@ -2296,29 +2547,38 @@ class Manager:
                         custom_title=base_title,
                         batch_index=idx,
                         batch_subfolder=use_sub,
+                        destination=destination, request_id=f"{request_id}/{idx}" if request_id else "",
                     )
                     if not first_id:
                         first_id = tid
                 return first_id
-        if direct_url:
+            raise ValueError("原图列表已过期，请重新解析后再下载。")
+        if is_youtube(url):
+            # Signed URLs from a prior parse may be stale by the time a queued task starts.
+            direct_urls = []
+            dash_video_url = dash_audio_url = ""
+        elif direct_url:
             direct_urls = [direct_url]
         elif value in streams:
             direct_urls = streams[value]
-        elif is_douyin_url(url) and streams:
-            direct_urls = next(iter(streams.values()), [])
+        elif is_douyin_url(url) and streams and value.startswith("a:"):
+            direct_urls = next((v for k, v in streams.items() if k.startswith("v:")), [])
         else:
             direct_urls = []
-        title_str = html.unescape(str(custom_title or p.get("title", url)))
+        title_str = edits["filename"] or html.unescape(str(custom_title or p.get("title", url)))
+        # A folder picked for this job wins over the default category directory.
+        out_dir = destination or output_dir(self.settings, kind=value.split(":")[0])
         b_idx = int(batch_index or 0)
         in_sub = bool(b_idx > 0 and use_sub)
         if in_sub:
             safe_folder = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|\r\n]+', "_", title_str).strip(" ._")[:80] or "batch_download"
-            out_dir = os.path.join(self.settings["save_dir"], safe_folder)
-        else:
-            out_dir = self.settings["save_dir"]
+            out_dir = os.path.join(out_dir, safe_folder)
+        option = next((o for o in p.get("options", []) if o.get("value") == value), {})
+        expected = max(0, int(option.get("size") or 0))
+        plan.require_storage(self, out_dir, expected, value, edits["transcode"], edits["clip"])
         t = {
-            "id": uuid.uuid4().hex[:12], "url": url,
-            "title": title_str, "thumbnail": p.get("thumbnail", ""),
+            "id": uuid.uuid4().hex[:12], "url": url, "estimate_size": expected,
+            "title": title_str, "thumbnail": option.get("thumbnail") or p.get("thumbnail", ""),
             "uploader": p.get("uploader", ""), "label": label, "choice": value,
             "out_dir": out_dir, "status": "queued", "progress": 0,
             "downloaded": 0, "total": 0, "speed": 0, "eta": None, "error": "",
@@ -2328,10 +2588,29 @@ class Manager:
             "dash_audio_url": dash_audio_url or "",
             "batch_index": b_idx,
             "batch_subfolder": in_sub,
+            "request_id": request_id,
+            **edits,
         }
         with self.lock:
+            if request_id and request_id in self.submissions:
+                return self.submissions[request_id]
+            if is_youtube(url) and not force_copy:
+                for old in self.tasks:
+                    if ((old.get("url"), old.get("choice"), old.get("out_dir")) == (url, value, out_dir)
+                            and all((old.get(k) or None) == (v or None) for k, v in edits.items())):
+                        if old["status"] in ("error", "paused"):
+                            self.resume(old["id"])
+                        return old["id"]
             self.tasks.append(t)
-            self._save_tasks()
+            try:
+                self._save_tasks()
+            except Exception:
+                self.tasks.remove(t)
+                raise
+            if request_id:
+                self.submissions[request_id] = t["id"]
+                if len(self.submissions) > 4096:
+                    self.submissions.pop(next(iter(self.submissions)))
         self.schedule()
         return t["id"]
 
@@ -2356,7 +2635,7 @@ class Manager:
         with self.lock:
             t = self._find(tid)
             if t and t["status"] in ("paused", "error"):
-                t.update(status="queued", error="", flag=None)
+                t.update(status="queued", error="", error_stage="", flag=None)
                 self._save_tasks()
         self.schedule()
 
@@ -2365,6 +2644,7 @@ class Manager:
             t = self._find(tid)
             if not t:
                 return
+            self.cancel_seq += 1
             if t["status"] in ACTIVE:
                 t["flag"] = "cancel"  # 由下载线程收尾
                 return
@@ -2373,52 +2653,83 @@ class Manager:
         self._cleanup(t)
 
     def pause_all(self):
-        for t in list(self.tasks):
-            if t["status"] in ("queued", "downloading"):
-                self.pause(t["id"])
+        with self.lock:
+            changed = False
+            for t in self.tasks:
+                if t["status"] == "queued":
+                    t["status"] = "paused"
+                    changed = True
+                elif t["status"] == "downloading" and not t.get("flag"):
+                    t["flag"] = "pause"
+                    changed = True
+            if changed:
+                self._save_tasks()
 
-    def resume_all(self):
-        for t in list(self.tasks):
-            if t["status"] in ("paused", "error"):
-                self.resume(t["id"])
+    def resume_all(self, failed_only=False):
+        changed = False
+        with self.lock:
+            eligible = ("error",) if failed_only else ("paused", "error")
+            for t in self.tasks:
+                if t["status"] in eligible:
+                    t.update(status="queued", error="", error_stage="", flag=None)
+                    changed = True
+            if changed:
+                self._save_tasks()
+        if changed:
+            self.schedule()
+
+    def concurrency(self):
+        limit = int(self.settings.get("max_concurrent", 2))
+        if limit > 0:
+            return min(5, limit)
+        return min(5, max(2, (os.cpu_count() or 4) // 2))
 
     def _cleanup(self, t):
-        """删除未完成的临时文件（兼容 yt-dlp .part 与 aria2 .aria2 控制文件及 BT 临时目录）"""
+        if t.get("source_url"):
+            self.selections.cleanup_cache(t)
+        if t.get("stage_key"):
+            discard_stage(t)
+            return
+        # No ownership marker on legacy BT / direct tasks. Leave unknown payloads alone.
+        if t.get("choice", "").startswith("aria2:"):
+            return
+        with self.lock:
+            claimed = {os.path.normcase(os.path.abspath(p)) for task in self.tasks
+                       for p in task.get("files") or [] if p}
         for f in t.get("files") or []:
-            for p in (f, f + ".part", f + ".ytdl", f + ".aria2") + tuple(glob.glob(glob.escape(f) + ".part-Frag*")):
-                try:
-                    if os.path.isfile(p):
-                        os.remove(p)
-                except OSError:
-                    pass
-        bt_root = t.get("bt_root_dir") or ""
-        if bt_root and os.path.abspath(bt_root) != os.path.abspath(t.get("out_dir") or ""):
-            for p in (bt_root + ".aria2",):
-                try:
-                    if os.path.isfile(p):
-                        os.remove(p)
-                except OSError:
-                    pass
-            try:
-                if os.path.isdir(bt_root):
-                    shutil.rmtree(bt_root, ignore_errors=True)
-            except OSError:
-                pass
+            if os.path.normcase(os.path.abspath(f)) not in claimed:
+                for suffix in (".part", ".ytdl"):
+                    try:
+                        if Path(f).resolve().is_relative_to(Path(t["out_dir"]).resolve()):
+                            Path(f + suffix).unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def schedule(self):
+        def youtube_key(t):
+            return (t["url"], t["choice"], t["out_dir"]) if is_youtube(t["url"]) else None
+
         with self.lock:
+            if self.stopping:
+                return
             running = sum(1 for t in self.tasks if t["status"] in ACTIVE)
-            limit = int(self.settings.get("max_concurrent", 2))  # 0 表示不限并发
+            busy = {youtube_key(t) for t in self.tasks if t["status"] in ACTIVE}
+            limit = self.concurrency()
             for t in self.tasks:
                 if limit > 0 and running >= limit:
                     break
                 if t["status"] == "queued":
+                    key = youtube_key(t)
+                    if key and key in busy:
+                        continue
+                    busy.add(key)
                     t.update(status="downloading", flag=None, phase="准备中")
                     running += 1
                     threading.Thread(target=self._worker, args=(t,), daemon=True).start()
 
     # ---- 下载线程 ----
     def _hook(self, t):
+        previous = {}
         def hook(d):
             if t.get("flag"):
                 raise TaskAborted(t["flag"])
@@ -2428,6 +2739,11 @@ class Manager:
             if d["status"] == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 done = d.get("downloaded_bytes") or 0
+                delta = done - previous[fn] if fn in previous else min(done, 65536)
+                previous[fn] = done
+                self.bandwidth.consume(t, delta)
+                if t.get("flag"):
+                    raise TaskAborted(t["flag"])
                 vcodec = (d.get("info_dict") or {}).get("vcodec")
                 t.update(
                     downloaded=done, total=total,
@@ -2450,6 +2766,8 @@ class Manager:
         return hook
 
     def _name_base(self, t):
+        if t.get("filename"):
+            return t["filename"]
         tpl = self.settings.get("filename_template") or "title"
         safe_title = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|\r\n]+', "_", t.get("title") or "").strip(" ._")[:80] or "media_file"
         safe_up = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|\r\n]+', "_", t.get("uploader") or "").strip(" ._")[:36] or "未知作者"
@@ -2466,6 +2784,10 @@ class Manager:
         kind, val = t["choice"].split(":", 1)
         tpl_key = self.settings.get("filename_template") or "title"
         tpl_base = FILENAME_TEMPLATES.get(tpl_key, FILENAME_TEMPLATES["title"])
+        if t.get("filename"):
+            tpl_base = t["filename"].replace("%", "%%")
+        if t.get("clip"):
+            tpl_base += " [%s-%ss]" % tuple(t["clip"])
         sub_mode = self.settings.get("download_subs") or "none"
         sub_langs = [x.strip() for x in (self.settings.get("sub_langs") or "zh-Hans,zh-CN,zh,en").split(",") if x.strip()]
         save_thumb = bool(self.settings.get("save_thumbnail", False))
@@ -2473,7 +2795,7 @@ class Manager:
 
         opts = {
             "noplaylist": True, "ffmpeg_location": FFMPEG,
-            "paths": {"home": t["out_dir"]}, "windowsfilenames": True,
+            "paths": {"home": workdir(t)}, "windowsfilenames": True,
             "quiet": True, "noprogress": True, "no_warnings": True, "logger": _QuietLogger(),
             "retries": 10, "fragment_retries": 10, "continuedl": True,
             "progress_hooks": [self._hook(t)], "postprocessor_hooks": [self._pp_hook(t)],
@@ -2486,16 +2808,25 @@ class Manager:
             hm = re.match(r"(\d+)", str(val))
             h = int(hm.group(1)) if hm else 1080
             tag = RES_NAMES.get(h, f"{h}P")
+            # The quality selector refers to the short side. A portrait
+            # 608x1080 stream must not win over 1080x1920 for "1080P".
+            horizontal, vertical = f"[height={h}]", f"[width={h}]"
+            horizontal += f"[width>=?{h}]"
+            vertical += f"[height>=?{h}]"
             opts["format"] = (
-                f"bestvideo[height={h}]+bestaudio[ext=m4a]/"
-                f"bestvideo[width={h}]+bestaudio[ext=m4a]/"
-                f"bestvideo[height={h}]+bestaudio/"
-                f"bestvideo[width={h}]+bestaudio/"
-                f"best[height<={h}]/best[width<={h}]/best"
+                f"bestvideo{horizontal}+bestaudio[ext=m4a]/"
+                f"bestvideo{vertical}+bestaudio[ext=m4a]/"
+                f"bestvideo{horizontal}+bestaudio/"
+                f"bestvideo{vertical}+bestaudio/"
+                f"best{horizontal}/best{vertical}/best[height<={h}]/best[width<={h}]/best"
             )
+            if t.get("clip"):
+                opts["download_ranges"] = yt_dlp.utils.download_range_func(None, [tuple(t["clip"])])
+                opts["force_keyframes_at_cuts"] = True
+                opts["ignore_no_formats_error"] = False
             opts["merge_output_format"] = "mp4"
             opts["outtmpl"] = f"{tpl_base} [{tag}].%(ext)s"
-            if sub_mode in ("srt", "embed"):
+            if sub_mode in ("srt", "embed") and not t.get("subtitle_warning"):
                 opts["writesubtitles"] = True
                 opts["writeautomaticsub"] = True
                 opts["subtitleslangs"] = sub_langs or ["zh-Hans", "zh-CN", "zh", "en"]
@@ -2526,6 +2857,48 @@ class Manager:
             opts["postprocessors"] = pps
         return opts
 
+    def _http_media(self, t, urls, part, dest, headers, phase, base, span):
+        def check():
+            if t.get("flag") or self.stopping:
+                raise TaskAborted(t.get("flag") or "pause")
+
+        def progress(done, total, speed):
+            t.update(phase=phase, downloaded=done, total=total, speed=speed,
+                     progress=round(base + span * done / total, 1) if total else base,
+                     eta=int((total - done) / speed) if total > done and speed else None)
+
+        last = None
+        for u in urls:
+            proxy = self.pick_proxy(u)
+            routes = [proxy, ""] if proxy and self.settings["proxy_mode"] == "auto" else [proxy]
+            for route in routes:
+                op = urllib.request.build_opener(urllib.request.ProxyHandler(
+                    {"http": route, "https": route} if route else {}))
+                for restart in (False, True):
+                    check()
+                    try:
+                        offset = os.path.getsize(part) if not restart and os.path.isfile(part) else 0
+                        hdr = dict(headers)
+                        if offset:
+                            hdr["Range"] = f"bytes={offset}-"
+                        resp = op.open(urllib.request.Request(u, headers=hdr), timeout=20)
+                        try:
+                            receive_media(resp, part, offset, lambda n: self.bandwidth.consume(t, n), progress, check)
+                        finally:
+                            resp.close()
+                        os.replace(part, dest)
+                        return
+                    except TaskAborted:
+                        raise
+                    except InvalidRange as exc:
+                        last = exc
+                        if offset and not restart:
+                            continue
+                    except Exception as exc:
+                        last = exc
+                    break
+        raise last or ValueError("无可用媒体地址，请重新解析。")
+
     def _download_douyin_task(self, t):
         kind, val = t["choice"].split(":", 1)
         safe_title = self._name_base(t)
@@ -2542,9 +2915,9 @@ class Manager:
                 path_ext_m = re.search(r"\.(png|webp|gif|jpeg|jpg)(?:[?#]|$)", first_url, re.I)
                 ext = path_ext_m.group(1).lower().replace("jpeg", "jpg") if path_ext_m else "jpg"
             if in_sub:
-                file_path = os.path.join(t["out_dir"], f"P{b_idx}.{ext}")
+                file_path = os.path.join(workdir(t), f"P{b_idx}.{ext}")
             elif b_idx > 0:
-                file_path = os.path.join(t["out_dir"], f"{safe_title} [P{b_idx}].{ext}")
+                file_path = os.path.join(workdir(t), f"{safe_title} [P{b_idx}].{ext}")
             else:
                 if val == "cover":
                     tag = "封面原图"
@@ -2552,12 +2925,12 @@ class Manager:
                     tag = f"原图P{val}"
                 else:
                     tag = "原图"
-                file_path = os.path.join(t["out_dir"], f"{safe_title} [{tag}].{ext}")
+                file_path = os.path.join(workdir(t), f"{safe_title} [{tag}].{ext}")
         else:
             if in_sub:
-                file_path = os.path.join(t["out_dir"], f"P{b_idx}.mp4")
+                file_path = os.path.join(workdir(t), f"P{b_idx}.mp4")
             elif b_idx > 0:
-                file_path = os.path.join(t["out_dir"], f"{safe_title} [P{b_idx}].mp4")
+                file_path = os.path.join(workdir(t), f"{safe_title} [P{b_idx}].mp4")
             else:
                 if kind == "v" and val.isdigit():
                     tag = RES_NAMES.get(int(val), f"{val}P")
@@ -2566,7 +2939,7 @@ class Manager:
                 else:
                     tag = val.upper()
                 base_name = f"{safe_title} [{tag}]" if kind == "v" else safe_title
-                file_path = os.path.join(t["out_dir"], f"{base_name}.mp4")
+                file_path = os.path.join(workdir(t), f"{base_name}.mp4")
 
         part_path = file_path + ".part"
         if file_path not in t["files"]:
@@ -2578,7 +2951,6 @@ class Manager:
         is_bili = bool(re.search(r"(?:bilibili\.com|hdslb\.com|bilivideo\.com|bilivideo\.cn|mountaintoys)", haystack, re.I))
         if is_bili and urls:
             urls = [c for u in urls for c in _bili_url_candidates(u)]
-        is_foreign = is_x or is_ig
         referer = "https://www.instagram.com/" if is_ig else (
             "https://x.com/" if is_x else ("https://www.bilibili.com/" if is_bili else "https://www.douyin.com/")
         )
@@ -2588,56 +2960,16 @@ class Manager:
         }
 
         def try_download(url_list):
-            last_err = None
-            openers = [urllib.request.build_opener(), urllib.request.build_opener(urllib.request.ProxyHandler({}))] if is_foreign else [urllib.request.build_opener(urllib.request.ProxyHandler({}))]
-            for u in url_list:
-                for op in openers:
-                    try:
-                        existing = os.path.getsize(part_path) if os.path.exists(part_path) else 0
-                        req_headers = dict(headers)
-                        if existing > 0:
-                            req_headers["Range"] = f"bytes={existing}-"
-                        resp = op.open(urllib.request.Request(u, headers=req_headers), timeout=20)
-                        code = getattr(resp, "status", 200)
-                        if code == 200:
-                            existing = 0
-                        cl = int(resp.headers.get("Content-Length") or 0)
-                        total = (existing + cl) if cl else t.get("total", 0)
-                        mode = "ab" if existing > 0 else "wb"
-                        done = existing
-                        t0 = time.time()
-                        s0 = done
-                        t.update(phase="原图" if kind == "img" else "视频", total=total, downloaded=done)
-                        with open(part_path, mode) as f:
-                            while True:
-                                if t.get("flag"):
-                                    raise TaskAborted(t["flag"])
-                                chunk = resp.read(65536)
-                                if not chunk:
-                                    break
-                                f.write(chunk)
-                                done += len(chunk)
-                                dt = max(0.001, time.time() - t0)
-                                spd = (done - s0) / dt
-                                rem = int((total - done) / spd) if spd > 0 and total > done else None
-                                t.update(
-                                    downloaded=done, total=total,
-                                    progress=round(done / total * 100, 1) if total else 0,
-                                    speed=spd, eta=rem,
-                                )
-                        os.replace(part_path, file_path)
-                        return
-                    except TaskAborted:
-                        raise
-                    except Exception as e:
-                        last_err = e
-            raise last_err or RuntimeError("直链下载失败")
+            self._http_media(t, url_list, part_path, file_path, headers,
+                             "原图" if kind == "img" else "视频", 0, 100)
 
         try:
             if not urls:
                 raise RuntimeError("refresh")
             try_download(urls)
         except TaskAborted:
+            raise
+        except ValueError:
             raise
         except Exception:
             # CDN 直链过期时自动重新获取一次
@@ -2650,7 +2982,13 @@ class Manager:
             else:
                 info = self._parse_douyin(t["url"])
             streams = info.get("_dy_streams") or {}
-            urls = streams.get(t["choice"]) or (next(iter(streams.values()), []) if streams else [])
+            refreshed = streams.get(t["choice"]) or []
+            if kind == "a" and not refreshed and is_douyin_url(t["url"]):
+                refreshed = next((value for key, value in streams.items() if key.startswith("v:")), [])
+            if not refreshed or (is_x and first_url and not any(
+                    urlparse(u).path == urlparse(first_url).path for u in refreshed)):
+                raise ValueError("原选项已不可用，请重新解析并选择媒体。") from None
+            urls = refreshed
             t["direct_urls"] = urls
             try_download(urls)
 
@@ -2660,7 +2998,7 @@ class Manager:
         if kind == "a":
             t.update(status="processing", phase="转换音频", speed=0, eta=None)
             afmt = val if val in ("mp3", "m4a", "flac") else (self.settings.get("audio_format") or "mp3")
-            out_audio = os.path.join(t["out_dir"], f"{safe_title}.{afmt}")
+            out_audio = os.path.join(workdir(t), f"{safe_title}.{afmt}")
             cmd = [FFMPEG, "-y", "-i", file_path, "-vn"]
             if self.settings.get("embed_metadata", True):
                 if t.get("title"):
@@ -2706,7 +3044,7 @@ class Manager:
         """下载浏览器插件传入的 B站 DASH 音视频双流（自动绕开 PCDN 节点并用 FFmpeg 无损混流）"""
         safe_base = self._name_base(t)
         tag = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|\r\n]+', "_", str(t.get("label") or "1080P")).strip() or "1080P"
-        out_path = os.path.join(t["out_dir"], f"{safe_base} [{tag}].mp4")
+        out_path = os.path.join(workdir(t), f"{safe_base} [{tag}].mp4")
         v_tmp = out_path + ".v.m4s"
         a_tmp = out_path + ".a.m4s"
         for f in (out_path, v_tmp, a_tmp):
@@ -2717,51 +3055,9 @@ class Manager:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
             "Referer": "https://www.bilibili.com/",
         }
-        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
         def _dl_stream(raw_url, dst, phase_name, pct_base, pct_span):
-            cands = _bili_url_candidates(raw_url)
-            part = dst + ".part"
-            last_err = None
-            for u in cands:
-                try:
-                    existing = os.path.getsize(part) if os.path.exists(part) else 0
-                    hdr = dict(headers)
-                    if existing > 0:
-                        hdr["Range"] = f"bytes={existing}-"
-                    resp = op.open(urllib.request.Request(u, headers=hdr), timeout=20)
-                    if getattr(resp, "status", 200) == 200:
-                        existing = 0
-                    cl = int(resp.headers.get("Content-Length") or 0)
-                    total = (existing + cl) if cl else 0
-                    done = existing
-                    t0, s0 = time.time(), done
-                    t.update(phase=phase_name, total=total, downloaded=done)
-                    with open(part, "ab" if existing > 0 else "wb") as f:
-                        while True:
-                            if t.get("flag"):
-                                raise TaskAborted(t["flag"])
-                            chunk = resp.read(65536)
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            done += len(chunk)
-                            dt = max(0.001, time.time() - t0)
-                            spd = (done - s0) / dt
-                            rem = int((total - done) / spd) if spd > 0 and total > done else None
-                            ratio = (done / total) if total else 0
-                            t.update(
-                                downloaded=done, total=total,
-                                progress=round(pct_base + ratio * pct_span, 1),
-                                speed=spd, eta=rem,
-                            )
-                    os.replace(part, dst)
-                    return
-                except TaskAborted:
-                    raise
-                except Exception as e:
-                    last_err = e
-            raise last_err or RuntimeError(f"B站 {phase_name}流下载失败")
+            self._http_media(t, _bili_url_candidates(raw_url), dst + ".part", dst, headers,
+                             phase_name, pct_base, pct_span)
 
         _dl_stream(t["dash_video_url"], v_tmp, "视频流", 0.0, 82.0)
         _dl_stream(t["dash_audio_url"], a_tmp, "音频流", 82.0, 16.0)
@@ -2783,12 +3079,47 @@ class Manager:
         return out_path
 
     def _run_ydl_download(self, t):
-        """执行 yt-dlp 下载；对 B站 链接自动重写 PCDN 节点至官方高速 UPOS 镜像，规避 SSL EOF 断流"""
-        is_bili = bool(re.search(r"(?:bilibili\.com|b23\.tv)", t["url"], re.I))
+        """执行 yt-dlp 下载，并由 FFmpeg 处理指定的远程片段。"""
+        t["_remote_clip"] = bool(t.get("clip"))
+        if t["_remote_clip"]:
+            t.update(phase="截取视频片段")
+        if not t["_remote_clip"]:
+            return self._extract_download(t)
+        # FFmpegFD checks availability before constructing the downloader. Like
+        # the yt-dlp CLI, also provide the location in this worker's context.
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+        location = FFmpegPostProcessor._ffmpeg_location
+        token = location.set(FFMPEG)
+        try:
+            return self._extract_download(t)
+        finally:
+            location.reset(token)
+
+    def _record_quality(self, t, result):
+        width, height = result.get("width"), result.get("height")
+        if width and height and re.fullmatch(r"v:\d+", t["choice"]):
+            actual = min(int(width), int(height))
+            if int(t["choice"][2:]) != actual:
+                t["label"] = f"{width}×{height}"
+                self.toast(f"所选画质不可用，实际下载为 {t['label']}", "info")
+
+    def _extract_download(self, t):
+        host = (urlparse(t["url"]).hostname or "").lower()
+        is_bili = any(host == d or host.endswith("." + d) for d in ("bilibili.com", "b23.tv"))
         if not is_bili:
-            info = self.run_ydl(t["url"], self._build_opts(t), lambda y: y.extract_info(t["url"], download=True))
+            def extract(extra):
+                opts = {**self._build_opts(t), **extra}
+                return self.run_ydl(t["url"], opts, lambda y: y.extract_info(t["url"], download=True))
+
+            def check_abort():
+                if t.get("flag"):
+                    raise TaskAborted(t["flag"])
+
+            info = download_youtube(t, extract, check_abort) if is_youtube(t["url"]) else extract({})
             reqs = (info or {}).get("requested_downloads") or []
-            return reqs[-1].get("filepath") or reqs[-1].get("_filename") or "" if reqs else ""
+            result = reqs[-1] if reqs else (info or {})
+            self._record_quality(t, result)
+            return result.get("filepath") or result.get("_filename") or ""
 
         last_err = None
         for mirror in BILI_UPOS_MIRRORS[:3]:
@@ -2804,7 +3135,9 @@ class Manager:
 
                 info = self.run_ydl(t["url"], self._build_opts(t), _do)
                 reqs = (info or {}).get("requested_downloads") or []
-                return reqs[-1].get("filepath") or reqs[-1].get("_filename") or "" if reqs else ""
+                result = reqs[-1] if reqs else (info or {})
+                self._record_quality(t, result)
+                return result.get("filepath") or result.get("_filename") or ""
             except TaskAborted:
                 raise
             except Exception as e:
@@ -2835,7 +3168,7 @@ class Manager:
         """通过内置 aria2c 下载直链文件、磁力链接 (Magnet) 或本地/远程 .torrent 种子"""
         choice = str(t.get("choice") or "aria2:direct")
         url = t["url"]
-        out_dir = t["out_dir"]
+        out_dir = workdir(t)
         os.makedirs(out_dir, exist_ok=True)
 
         def _run_once(proxy_str="", referer_str=""):
@@ -2844,7 +3177,10 @@ class Manager:
                     raise RuntimeError(f"种子文件不存在：{url}")
                 with open(url, "rb") as f:
                     b64 = base64.b64encode(f.read()).decode("ascii")
-                gid = self.aria2.rpc("aria2.addTorrent", [b64, [], {"dir": out_dir}])
+                bt_opts = {"dir": out_dir}
+                if t.get("select_files"):
+                    bt_opts["select-file"] = ",".join(map(str, t["select_files"]))
+                gid = self.aria2.rpc("aria2.addTorrent", [b64, [], bt_opts])
             elif choice == "aria2:magnet":
                 if re.match(r"^https?://", url, re.I):
                     b64 = self._fetch_remote_torrent_b64(url)
@@ -2852,7 +3188,7 @@ class Manager:
                 else:
                     gid = self.aria2.rpc("aria2.addUri", [[url], {"dir": out_dir}])
             else:
-                opts = {"dir": out_dir}
+                opts = {"dir": out_dir, "follow-torrent": "false"}
                 if t.get("aria2_out"):
                     opts["out"] = t["aria2_out"]
                 if proxy_str:
@@ -2863,6 +3199,8 @@ class Manager:
 
             st = {}
             while True:
+                if self.stopping:
+                    raise TaskAborted("pause")
                 if t.get("flag"):
                     flg = t["flag"]
                     try:
@@ -2885,7 +3223,8 @@ class Manager:
                     gid = followed[0]
                     continue
 
-                raw_files = [f for f in (st.get("files") or []) if f.get("path")]
+                raw_files = [f for f in (st.get("files") or []) if f.get("path")
+                             and str(f.get("selected", "true")).lower() == "true"]
                 for fobj in raw_files:
                     fp = os.path.normpath(fobj["path"])
                     if fp not in t["files"]:
@@ -2956,21 +3295,50 @@ class Manager:
                     raise err
                 time.sleep(0.38)
 
+            if choice in ("aria2:magnet", "aria2:torrent"):
+                if not raw_files:
+                    raise RuntimeError("下载引擎未返回 BT 文件清单，无法确认任务完成。")
+                selected = set(t.get("select_files") or [])
+                if selected and (len(raw_files) != len(selected) or
+                                 (all("index" in f for f in raw_files) and
+                                  {int(f["index"]) for f in raw_files} != selected)):
+                    raise RuntimeError("BT 完成清单与所选文件不一致，请检查后重试。")
+                folder = Path(out_dir).resolve()
+                fresh = []
+                for row in raw_files:
+                    part = Path(row["path"])
+                    if not part.resolve().is_relative_to(folder) or part.is_symlink() or part.resolve() == folder:
+                        raise RuntimeError("BT 文件不在本任务的保存目录。")
+                    if row.get("length") is not None and (
+                            not part.is_file() or part.stat().st_size != int(row["length"])):
+                        raise RuntimeError("BT 文件大小与下载清单不一致。")
+                    fresh.append(os.path.normpath(row["path"]))
+                t["files"] = fresh
+                if len(fresh) == 1:
+                    return fresh[0]
+                common = Path(os.path.commonpath(fresh))
+                if common.resolve() == folder or not common.is_dir():
+                    raise RuntimeError("无法判断 BT 成品目录，请检查下载清单。")
+                return str(common)
+            if total > 0 and done != total:
+                raise RuntimeError("直链下载未收到完整数据，请重试。")
             if t.get("bt_root_dir") and os.path.exists(t["bt_root_dir"]):
                 return os.path.normpath(t["bt_root_dir"])
             if raw_files:
                 return os.path.normpath(raw_files[0]["path"])
-            if t.get("aria2_out"):
+            if t.get("aria2_out") and choice == "aria2:direct":
                 return os.path.normpath(os.path.join(out_dir, t["aria2_out"]))
-            return out_dir
+            raise RuntimeError("下载引擎未返回文件清单，请重试。")
 
         if choice != "aria2:direct":
             return _run_once()
 
         # 直链文件智能容错：优先按代理策略下载；遇网络/代理异常自动切换直连或系统代理重试，遇 403 自动补同源 Referer 重试
         p1 = self.pick_proxy(url)
-        sp = system_proxy()
-        p2 = "" if p1 else (sp if (sp and proxy_alive(sp)) else None)
+        p2 = None
+        if self.settings.get("proxy_mode") == "auto":
+            sp = system_proxy()
+            p2 = "" if p1 else (sp if (sp and proxy_alive(sp)) else None)
         sp_url = urllib.parse.urlsplit(url)
         origin_ref = f"{sp_url.scheme}://{sp_url.netloc}/" if sp_url.scheme and sp_url.netloc else ""
         attempts = [(p1, "")]
@@ -2994,66 +3362,185 @@ class Manager:
                     raise
                 if idx + 1 < len(attempts):
                     continue
+        mode = {"none": "仅直连", "system": "系统代理", "custom": "自定义代理"}.get(self.settings.get("proxy_mode"))
+        if mode:
+            raise RuntimeError(f"{mode}下载失败，已保持所选网络设置。{clean_error(last_err)}") from last_err
         raise last_err
+
+    def _commit_history(self, t, recovered=False):
+        row = t["pending_history"]
+        if not os.path.exists(row["path"]):
+            raise RuntimeError("已保存的成品目前不可用，请检查磁盘后重试。")
+        with self.lock:
+            self.history.insert(0, row)
+            try:
+                self._save_history()
+            except Exception:
+                self.history.remove(row)
+                raise
+            if t in self.tasks:
+                self.tasks.remove(t)
+            if not recovered:
+                self.completed_seq += 1
+            try:
+                self._save_tasks()
+            except OSError:
+                # A subsequent startup reconciles the persisted ID with the completed history.
+                self.toast("成品和历史已保存，待下次启动同步任务列表。", "info")
+        discard_stage(t)
+        if recovered:
+            return
+        if t.get("subtitle_warning"):
+            self.toast(f"视频已下载，{t['subtitle_warning']}。", "info")
+        else:
+            self.toast(f"下载完成：{t['title']}", "success")
+        self._notify_complete(t["title"])
+
+    def _run_transfer(self, t):
+        if t["choice"].startswith("aria2:"):
+            return self._download_aria2_task(t)
+        if is_youtube(t["url"]):
+            return self._run_ydl_download(t)
+        if t.get("dash_video_url") and t.get("dash_audio_url"):
+            try:
+                return self._download_bili_dash_task(t)
+            except TaskAborted:
+                raise
+            except Exception:
+                return self._run_ydl_download(t)
+        if is_douyin_url(t["url"]) or t.get("direct_urls"):
+            return self._download_douyin_task(t)
+        return self._run_ydl_download(t)
 
     def _worker(self, t):
         try:
-            os.makedirs(t["out_dir"], exist_ok=True)
-            if str(t.get("choice") or "").startswith("aria2:"):
-                path = self._download_aria2_task(t)
-            elif t.get("dash_video_url") and t.get("dash_audio_url"):
-                try:
-                    path = self._download_bili_dash_task(t)
-                except TaskAborted:
-                    raise
-                except Exception:
-                    # 浏览器传来的 DASH 签名直链若已过期，自动回退 yt-dlp 镜像通道重新拉取
-                    path = self._run_ydl_download(t)
-            elif is_douyin_url(t["url"]) or t.get("direct_urls"):
-                path = self._download_douyin_task(t)
-            else:
-                path = self._run_ydl_download(t)
-            if path and os.path.isdir(path):
-                size = sum(
-                    os.path.getsize(os.path.join(dp, fn))
-                    for dp, _, fns in os.walk(path)
-                    for fn in fns
-                    if os.path.isfile(os.path.join(dp, fn))
-                ) or t.get("total", 0)
-            else:
-                size = os.path.getsize(path) if path and os.path.exists(path) else t.get("total", 0)
-            with self.lock:
-                if t in self.tasks:
-                    self.tasks.remove(t)
-                self.history.insert(0, {
-                    "id": t["id"], "url": t["url"], "title": t["title"],
-                    "thumbnail": t["thumbnail"], "uploader": t.get("uploader", ""),
-                    "label": t["label"], "path": path, "size": size,
-                    "finished_at": time.time(),
-                })
-                self._save_history()
-                self._save_tasks()
-            self.toast(f"下载完成：{t['title']}", "success")
-            self._notify_complete(t["title"])
-        except Exception as e:
-            flag = t.get("flag")
-            with self.lock:
-                if flag == "pause":
-                    t.update(status="paused", speed=0, eta=None, flag=None)
-                elif flag == "cancel":
+            if t.get("pending_history"):
+                self._commit_history(t)
+                return
+            if t["choice"] == "retry:parse":
+                t.update(phase="重新解析链接", error_stage="")
+                self._add_batch_url(t["url"], t["retry_preset"], t.get("retry_destination") or "", t)
+                with self.lock:
                     if t in self.tasks:
                         self.tasks.remove(t)
-                else:
-                    t.update(status="error", error=clean_error(e), speed=0, eta=None, flag=None)
-                    self.toast(f"下载失败：{t['title']}", "error")
+                    self._save_tasks()
+                return
+            plan.require_storage(self, t["out_dir"], t.get("estimate_size") or t.get("total"), t["choice"],
+                                 t.get("transcode"), t.get("clip"), task_id=t["id"],
+                                 done=t.get("downloaded") if t.get("stage_key") else 0)
+            os.makedirs(t["out_dir"], exist_ok=True)
+            staged = t["choice"] not in ("aria2:torrent", "aria2:magnet")
+            if staged:
+                prepare_stage(t)
+                with self.lock:
+                    self._save_tasks()
+            path = self._run_transfer(t)
+            # A very small file may finish before the extension has confirmed the handoff.
+            while t.get("_capture") and not t.get("flag"):
+                if self.stopping or time.monotonic() >= t["_capture_until"]:
+                    t["flag"] = "cancel"
+                    break
+                time.sleep(.04)
+            if t.get("flag"):
+                raise TaskAborted(t["flag"])
+            if not path or not os.path.exists(path) or (staged and not os.path.isfile(path)):
+                raise RuntimeError("下载结束后未找到输出文件，请检查保存目录或重新解析。")
+            if t.get("clip") or t.get("transcode"):
+                t["_original_path"] = str(path)
+                t.update(status="processing", phase="等待剪辑或转码", speed=0)
+                while not self.conversion_slots.acquire(timeout=.25):
+                    if t.get("flag") or self.stopping:
+                        raise TaskAborted(t.get("flag") or "pause")
+                try:
+                    if t.get("flag"):
+                        raise TaskAborted(t["flag"])
+                    path = finalize_video(t, path, FFMPEG, t.get("_remote_clip", False))
+                finally:
+                    self.conversion_slots.release()
+            if (t["choice"] == "aria2:direct" and t.get("total") and os.path.isfile(path)
+                    and os.path.getsize(path) != t["total"]):
+                raise RuntimeError("直链文件大小与传输记录不一致，请重试。")
+            if os.path.isdir(path):
+                if os.path.abspath(path) == os.path.abspath(t["out_dir"]):
+                    raise RuntimeError("下载引擎没有返回本次任务的文件路径。")
+                files = [f for f in t.get("files", []) if os.path.isfile(f)]
+                if not files or len(files) < len(t.get("select_files") or []):
+                    raise RuntimeError("BT 任务存在缺失的文件，请检查后重试。")
+                size = sum(os.path.getsize(f) for f in files)
+            else:
+                size = os.path.getsize(path)
+            if staged:
+                with self.publish_lock:
+                    if t.get("flag"):
+                        raise TaskAborted(t["flag"])
+                    path = publish(t, path)
+            row = {
+                "id": t["id"], "url": t["url"], "title": t["title"], "thumbnail": t["thumbnail"],
+                "uploader": t.get("uploader", ""), "label": t["label"], "path": path, "size": size,
+                "finished_at": time.time(), "choice": t["choice"],
+                **({"source_path": t["_saved_source"]} if t.get("_saved_source") else {}),
+                "clip": t.get("clip"), "transcode": bool(t.get("transcode")),
+                **({"url": t["source_url"], "torrent_cache": t["url"], "select_files": t["select_files"]}
+                   if t.get("source_url") else {}),
+                **({"subtitle_warning": t["subtitle_warning"]} if t.get("subtitle_warning") else {}),
+                **({"download_files": files} if os.path.isdir(path) else {}),
+            }
+            with self.lock:
+                t["pending_history"] = row
                 self._save_tasks()
-            if flag == "cancel":
-                time.sleep(0.3)
+            self._commit_history(t)
+        except Exception as exc:
+            flag = "cancel" if t.get("_capture") else t.get("flag")
+            with self.lock:
+                if flag == "cancel" and not t.get("pending_history"):
+                    if t in self.tasks:
+                        self.tasks.remove(t)
+                elif flag == "pause" and not t.get("pending_history"):
+                    t.update(status="paused", speed=0, eta=None, flag=None)
+                else:
+                    error = ("文件已经保存，下载记录写入失败。请检查磁盘后重试，无需重新下载。"
+                             if t.get("pending_history") else clean_error(exc))
+                    t.update(status="error", error=error, error_stage=plan.error_stage(t, exc), speed=0, eta=None, flag=None)
+                    self.toast(error if t.get("pending_history") else f"下载失败：{t['title']}", "error")
+                try:
+                    self._save_tasks()
+                except OSError:
+                    self.toast("任务列表未能保存，请检查磁盘空间和写入权限。", "error")
+            if flag == "cancel" and not t.get("pending_history"):
                 self._cleanup(t)
         finally:
             self.schedule()
 
-    def batch_add_tasks(self, text, preset="best"):
+    def _add_batch_url(self, url, preset, destination, retry=None):
+        def check():
+            if self.stopping or (retry and retry.get("flag")):
+                raise TaskAborted("pause")
+
+        check()
+        target = self.classify_target(url, allow_probe=True)
+        audio = preset == "audio" or preset.startswith("a:")
+        if target["mode"] in ("magnet", "torrent", "direct_file"):
+            if audio and os.path.splitext(target.get("filename", ""))[1].lower() not in (
+                    ".mp3", ".m4a", ".ogg", ".flac", ".wav", ".opus", ".aac"):
+                raise ValueError("此直链不提供单独的音频")
+            engine_choice = {"magnet": "aria2:magnet", "torrent": "aria2:torrent", "direct_file": "aria2:direct"}
+            if plan.duplicate(self, dict(url=target["url"], choice=engine_choice[target["mode"]])):
+                return False
+            check()
+            self.add_aria2_task({**target, "destination": destination})
+        else:
+            info = self.parse(target["url"])
+            opt = plan.select_option(info.get("options") or [], preset, self.settings.get("audio_format"))
+            if not opt:
+                raise ValueError("没有可单独提取的音轨" if audio else "无可下载项")
+            if plan.duplicate(self, dict(url=info["url"], choice=opt["value"])):
+                return False
+            check()
+            self.add_task(info["url"], opt["value"], opt["label"], destination=destination,
+                          request_id="retry-" + retry["id"] if retry else "")
+        return True
+
+    def batch_add_tasks(self, text, preset="best", destination=""):
         """批量导入多行链接（支持混合粘贴文件直链、磁力链、迅雷专用链与各平台视频链接）"""
         urls = []
         seen = set()
@@ -3073,161 +3560,100 @@ class Manager:
         if not urls:
             return {"ok": False, "error": "未检测到有效链接，请每行粘贴一条直链 / 磁力链接 (magnet:) / 迅雷链 / 视频链接"}
 
-        def _pick_opt(opts):
-            if not opts:
-                return None
-            if preset == "audio":
-                afmt = self.settings.get("audio_format") or "mp3"
-                return (
-                    next((o for o in opts if o.get("value") == f"a:{afmt}"), None)
-                    or next((o for o in opts if str(o.get("value", "")).startswith("a:")), None)
-                    or opts[0]
-                )
-            if preset in ("1080", "720"):
-                cap = int(preset)
-                vids = []
-                for o in opts:
-                    v = str(o.get("value") or "")
-                    if v.startswith("v:") and v[2:].isdigit():
-                        vids.append((int(v[2:]), o))
-                under = [o for h, o in sorted(vids, reverse=True) if h <= cap]
-                if under:
-                    return under[0]
-                if vids:
-                    return sorted(vids, reverse=True)[-1][1]
-            # preset == "best" 或无视频项（图集等）
-            return opts[0]
+        if destination:
+            plan.require_storage(self, destination, 0, "batch", explicit=True)
 
         def _worker_batch():
-            ok_n, fail_n = 0, 0
-            for idx, u in enumerate(urls, 1):
+            ok_n, fail_n, duplicates = 0, 0, 0
+            for u in urls:
+                if self.stopping:
+                    break
                 try:
-                    target = self.classify_target(u, allow_probe=True)
-                    if target["mode"] in ("magnet", "torrent", "direct_file"):
-                        self.add_aria2_task(target)
+                    if self._add_batch_url(u, preset, destination):
                         ok_n += 1
-                        continue
-                    info = self.parse(target["url"])
-                    opt = _pick_opt(info.get("options") or [])
-                    if not opt:
-                        raise ValueError("无可下载项")
-                    self.add_task(info["url"], opt["value"], opt["label"])
-                    ok_n += 1
-                except Exception as e:
+                    else:
+                        duplicates += 1
+                except Exception as exc:
                     fail_n += 1
-                    self.toast(f"批量添加失败 ({idx}/{len(urls)})：{clean_error(e)}", "error")
-            self.toast(f"批量导入完成：成功加入 {ok_n} 条，失败 {fail_n} 条", "success" if ok_n else "error")
+                    t = dict(id=uuid.uuid4().hex[:12], url=u, title=plan.failed_title(u), thumbnail="",
+                             uploader="", label="批量", choice="retry:parse", retry_preset=preset,
+                             out_dir=destination or self.settings["save_dir"], retry_destination=destination,
+                             status="error", error=clean_error(exc), phase="", created_at=time.time(),
+                             progress=0, downloaded=0, total=0, speed=0, eta=None, files=[], flag=None)
+                    t["error_stage"] = plan.error_stage(t, exc)
+                    with self.lock:
+                        self.cancel_seq += 1
+                        self.tasks.append(t)
+                        try:
+                            self._save_tasks()
+                        except OSError:
+                            self.toast("批量失败项暂时无法写入磁盘。", "error")
+            suffix = f"，跳过重复 {duplicates} 条" if duplicates else ""
+            self.toast(f"批量导入完成：加入 {ok_n} 条，失败 {fail_n} 条{suffix}", "error" if fail_n else "success")
 
-        threading.Thread(target=_worker_batch, daemon=True).start()
+        def run_import():
+            try:
+                _worker_batch()
+            finally:
+                with self.lock:
+                    self.importing -= 1
+
+        with self.lock:
+            self.importing += 1
+        threading.Thread(target=run_import, daemon=True).start()
         return {"ok": True, "count": len(urls)}
 
-    def update_ytdlp_core(self):
-        """从 PyPI 拉取最新版 yt-dlp 纯 Python wheel 至数据目录，校验 SHA256 后重启即生效"""
-        cur_ver = getattr(yt_dlp.version, "__version__", "unknown")
-        api_url = "https://pypi.org/pypi/yt-dlp/json"
-        proxy = self.pick_proxy(api_url)
-        openers = []
-        if proxy:
-            openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
-        openers.append(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-
-        meta = None
-        last_err = None
-        for op in openers:
-            try:
-                req = urllib.request.Request(api_url, headers={"User-Agent": f"WZDownloader/{APP_VERSION}"})
-                meta = json.loads(op.open(req, timeout=15).read().decode("utf-8"))
-                break
-            except Exception as e:
-                last_err = e
-        if not meta:
-            return {"ok": False, "error": f"无法连接 PyPI 检查更新：{clean_error(last_err)}"}
-
-        latest = (meta.get("info") or {}).get("version") or ""
-        if not latest:
-            return {"ok": False, "error": "未能获取最新版本号"}
-        if latest == cur_ver:
-            return {"ok": True, "updated": False, "version": cur_ver, "msg": f"当前解析内核已是最新版 (yt-dlp {cur_ver})"}
-
-        whl_info = next(
-            (u for u in (meta.get("urls") or []) if u.get("packagetype") == "bdist_wheel" and str(u.get("filename", "")).endswith("py3-none-any.whl")),
-            None,
-        )
-        if not whl_info or not whl_info.get("url"):
-            return {"ok": False, "error": f"未找到 yt-dlp {latest} 的通用安装内核包"}
-
-        whl_url = whl_info["url"]
-        expect_sha = (whl_info.get("digests") or {}).get("sha256") or ""
-        data = None
-        for op in openers:
-            try:
-                req = urllib.request.Request(whl_url, headers={"User-Agent": f"WZDownloader/{APP_VERSION}"})
-                data = op.open(req, timeout=60).read()
-                if data:
-                    break
-            except Exception as e:
-                last_err = e
-        if not data:
-            return {"ok": False, "error": f"内核包下载失败：{clean_error(last_err)}"}
-
-        if expect_sha and hashlib.sha256(data).hexdigest().lower() != expect_sha.lower():
-            return {"ok": False, "error": "内核包 SHA256 校验失败，已取消覆盖"}
-
-        tmp_path = YTDLP_OVERRIDE + ".tmp"
-        with open(tmp_path, "wb") as f:
-            f.write(data)
+    def check_ytdlp_core(self):
         try:
-            with zipfile.ZipFile(tmp_path, "r") as zf:
-                if "yt_dlp/version.py" not in zf.namelist():
-                    raise ValueError("压缩包结构校验失败")
-            os.replace(tmp_path, YTDLP_OVERRIDE)
-        except Exception as e:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-            return {"ok": False, "error": f"内核包无效：{e}"}
+            return check_update(yt_dlp.version.__version__, self.pick_proxy("https://pypi.org"))
+        except Exception as exc:
+            return {"ok": False, "error": f"检查解析内核更新失败：{clean_error(exc)}"}
 
-        return {
-            "ok": True,
-            "updated": True,
-            "version": latest,
-            "need_restart": True,
-            "msg": f"已下载最新解析内核 yt-dlp {latest}，重启软件后立即生效！",
-        }
+    def update_ytdlp_core(self):
+        try:
+            with UPDATE_LOCK:
+                return stage_update(yt_dlp.version.__version__, self.pick_proxy("https://pypi.org"), YTDLP_PENDING)
+        except Exception as exc:
+            return {"ok": False, "error": f"更新未生效，已保留原内核：{clean_error(exc)}"}
 
     def reset_ytdlp_core(self):
-        """移除外置更新内核，恢复使用软件内置 yt-dlp"""
         removed = False
-        if os.path.isfile(YTDLP_OVERRIDE):
-            try:
-                os.remove(YTDLP_OVERRIDE)
-                removed = True
-            except OSError as e:
-                return {"ok": False, "error": str(e)}
-        return {"ok": True, "removed": removed, "msg": "已还原为内置内核，重启软件后生效" if removed else "当前正在使用内置内核"}
+        with UPDATE_LOCK:
+            for path in (YTDLP_PENDING, YTDLP_OVERRIDE):
+                try:
+                    os.remove(path)
+                    removed = True
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    return {"ok": False, "error": str(exc)}
+        return {"ok": True, "removed": removed, "msg": "重启后恢复内置内核" if removed else "当前正在使用内置内核"}
 
     # ---- 状态 ----
-    def state(self):
+    def state(self, ack="", history_revision=""):
         with self.lock:
-            toasts, self.toasts = self.toasts, []
-            notifs, self.notifications = self.notifications, []
-            parse_url, self.pending_parse_url = self.pending_parse_url, ""
+            events = self._events(ack)
             fields = ("id", "url", "title", "thumbnail", "uploader", "label", "status", "progress",
-                      "downloaded", "total", "speed", "eta", "error", "phase", "out_dir")
+                      "downloaded", "total", "speed", "eta", "error", "phase", "out_dir", "error_stage", "estimate_size")
+            # File probes are deferred to visible history cards on a bounded desktop I/O pool.
+            changed = self.history_revision != history_revision
             hist = []
-            for h in self.history:
-                h2 = dict(h)
-                h2["exists"] = bool(h.get("path")) and os.path.exists(h["path"])
-                hist.append(h2)
+            if changed:
+                for h in self.history:
+                    item = {key: value for key, value in h.items()
+                            if key not in ("download_files", "torrent_cache", "select_files")}
+                    item["can_supplement"] = history_extras.available(h)
+                    hist.append(item)
             return {
                 "tasks": [{k: t.get(k) for k in fields} for t in self.tasks],
-                "history": hist,
-                "toasts": toasts,
-                "notifications": notifs,
+                "history": hist, "history_revision": self.history_revision, "history_changed": changed,
+                **events,
                 "pending_clip": self.pending_clip,
-                "pending_parse_url": parse_url,
+                "magnet_preview": self.selections.magnet.state() if self.selections.magnet else None,
                 "focus_seq": self.focus_seq,
+                "completed_seq": self.completed_seq,
+                "cancel_seq": self.cancel_seq,
+                "importing": self.importing,
                 "settings": dict(self.settings),
             }
 
@@ -3242,7 +3668,7 @@ def export_extension_files():
     old_fonts = os.path.join(EXT_DIR, "fonts")
     if os.path.isdir(old_fonts):
         shutil.rmtree(old_fonts, ignore_errors=True)
-    for root, dirs, files in os.walk(src):
+    for root, _, files in os.walk(src):
         rel = os.path.relpath(root, src)
         dst_dir = EXT_DIR if rel == "." else os.path.join(EXT_DIR, rel)
         os.makedirs(dst_dir, exist_ok=True)
@@ -3475,21 +3901,57 @@ def do_open_folder(mgr, path):
 
 
 def do_delete_history(mgr, hid, delete_file=False):
-    save_root = os.path.abspath(mgr.settings["save_dir"])
     with mgr.lock:
-        for h in list(mgr.history):
-            if h["id"] == hid:
-                mgr.history.remove(h)
-                p = h.get("path") or ""
-                if delete_file and p and os.path.exists(p):
+        row = next((item for item in mgr.history if item["id"] == hid), None)
+        if row is None:
+            return
+        if hid in mgr.extra_jobs:
+            raise ValueError("正在补下附件，请稍后再删除记录")
+        path = row.get("path") or ""
+        if delete_file and path:
+            if any(item is not row and os.path.normcase(item.get("path", "")) == os.path.normcase(path)
+                   for item in mgr.history):
+                raise ValueError("其他记录仍在使用这个文件，可以选择只删除记录。")
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise RuntimeError("文件暂时不可访问，已保留记录。") from exc
+            else:
+                failed = []
+                if os.path.isfile(path):
                     try:
-                        if os.path.isdir(p) and os.path.abspath(p) != save_root:
-                            shutil.rmtree(p, ignore_errors=True)
-                        elif os.path.isfile(p):
-                            os.remove(p)
+                        os.remove(path)
                     except OSError:
-                        pass
-        mgr._save_history()
+                        failed.append(Path(path).name)
+                elif os.path.isdir(path):
+                    folder = Path(path).resolve()
+                    if not row.get("download_files") or folder == Path(mgr.settings["save_dir"]).resolve():
+                        raise ValueError("无法确认文件归属，已保留目录。可选择只删除记录。")
+                    for filename in row["download_files"]:
+                        child = Path(filename)
+                        try:
+                            if child.resolve().is_relative_to(folder) and not child.is_symlink():
+                                child.unlink(missing_ok=True)
+                        except OSError:
+                            failed.append(child.name)
+                    if not failed:
+                        try:
+                            folder.rmdir()
+                        except OSError:
+                            pass  # Other downloads can share the directory.
+                if failed:
+                    raise RuntimeError(f"有 {len(failed)} 个文件未能删除，已保留记录。请关闭占用文件的程序后重试。"
+                                       + "、".join(failed[:3]))
+        position = mgr.history.index(row)
+        mgr.history.remove(row)
+        try:
+            mgr._save_history()
+        except Exception:
+            mgr.history.insert(position, row)
+            raise
+    mgr.selections.cleanup_cache(row)
 
 
 def run_daemon_server(mgr):
@@ -3499,6 +3961,26 @@ def run_daemon_server(mgr):
     server_ref = []
 
     class Handler(BaseHTTPRequestHandler):
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            # Sensitive actions belong to the native client, not arbitrary web pages.
+            host = self.headers.get("Host", "").lower()
+            origin = self.headers.get("Origin", "")
+            route = self.path.split("?", 1)[0]
+            self.extension = origin.startswith(("chrome-extension://", "moz-extension://"))
+            local = not origin or origin in (f"http://127.0.0.1:{LOCAL_PORT}", f"http://localhost:{LOCAL_PORT}")
+            ext_routes = {"/api/ping", "/api/settings", "/api/parse", "/api/add_task", "/api/smart_add",
+                          "/api/cache_media", "/api/focus", "/api/open_parse", "/api/capture", "/api/capture_decision"}
+            script = re.fullmatch(r"https://(?:[a-z0-9-]+\.)*(?:douyin|iesdouyin|bilibili|youtube)\.com", origin)
+            if host not in (f"127.0.0.1:{LOCAL_PORT}", f"localhost:{LOCAL_PORT}") or not (
+                    local or (self.extension and route in ext_routes)
+                    or (script and route in {"/api/add_task", "/api/ping"})):
+                self.send_error(403)
+                return False
+            self.web_client = not local
+            return True
+
         def log_message(self, *args):
             pass
 
@@ -3507,7 +3989,9 @@ def run_daemon_server(mgr):
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                if self.headers.get("Origin"):
+                    self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                    self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
                 self.send_header("Content-Length", str(len(body)))
@@ -3519,13 +4003,25 @@ def run_daemon_server(mgr):
         def do_OPTIONS(self):
             self._send_json({"ok": True})
 
+        def _settings(self):
+            if not self.web_client:
+                return dict(mgr.settings)
+            keys = ("theme_mode", "seed_color", "batch_subfolder", "capture_enabled", "capture_min_mb", "capture_exclude")
+            return {k: mgr.settings[k] for k in keys}
+
         def do_GET(self):
             if self.path.startswith("/api/ping"):
-                self._send_json({"ok": True, "app": APP_NAME, "version": APP_VERSION, "settings": mgr.settings})
+                if self.extension:
+                    reported = urllib.parse.parse_qs(urlparse(self.path).query).get("extension_version", [""])[0]
+                    if component_check.version(reported):
+                        mgr.observed_extension = reported
+                self._send_json({"ok": True, "app": APP_NAME, "version": APP_VERSION, "protocol": API_PROTOCOL,
+                                 "settings": self._settings(), "capture_protocol": transfer_handoff.PROTOCOL})
             elif self.path.startswith("/api/state"):
-                self._send_json({"ok": True, **mgr.state()})
+                qs = urllib.parse.parse_qs(urlparse(self.path).query)
+                self._send_json({"ok": True, **mgr.state(qs.get("ack", [""])[0], qs.get("history", [""])[0])})
             elif self.path.startswith("/api/settings"):
-                self._send_json({"ok": True, "settings": mgr.settings})
+                self._send_json({"ok": True, "settings": self._settings()})
             elif self.path.startswith("/api/app_info"):
                 ext_path = export_extension_files()
                 bname, _ = find_browser_exe()
@@ -3541,8 +4037,10 @@ def run_daemon_server(mgr):
                         "releases_url": APP_RELEASES_URL,
                         "ytdlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
                         "ytdlp_override": YTDLP_USING_OVERRIDE,
+                        "ejs_version": yt_dlp_ejs.version,
+                        "js_runtime": " / ".join("Node.js" if x == "node" else "Deno" for x in js_runtimes()),
                         "aria2_version": mgr.aria2.get_version(),
-                        "tracker_count": len(mgr.aria2.load_trackers()),
+                        **mgr.aria2.tracker_stats(),
                         "data_dir": DATA_DIR,
                         "ext_path": ext_path,
                         "ext_browser": bname or "Edge / Chrome",
@@ -3649,7 +4147,55 @@ def run_daemon_server(mgr):
             except Exception:
                 payload = {}
 
-            if self.path.startswith("/api/focus"):
+            if self.path == "/api/storage":
+                try:
+                    dest = payload.get("destination") or ""
+                    report = plan.storage(mgr, dest or mgr.settings["save_dir"], payload.get("size"),
+                                          str(payload.get("choice") or ""), payload.get("transcode") is True,
+                                          payload.get("clip") is True, explicit=bool(dest))
+                    self._send_json(report)
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path == "/api/diagnostics":
+                self._send_json(component_check.report(APP_VERSION, mgr.observed_extension,
+                                Path(BASE_DIR) / "extension" / "manifest.json", yt_dlp.version.__version__,
+                                yt_dlp_ejs.version, FFMPEG, ARIA2C))
+            elif self.path == "/api/supplement":
+                try:
+                    msg = history_extras.supplement(mgr, payload.get("id"), payload.get("kind"), FFMPEG, _QuietLogger())
+                    self._send_json({"ok": True, "msg": msg})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path == "/api/release":
+                try:
+                    self._send_json(latest_release(APP_VERSION, mgr.pick_proxy("https://api.github.com")))
+                except Exception as e:
+                    self._send_json({"ok": False, "error": "检查更新失败：" + clean_error(e)})
+            elif self.path == "/api/cancel_magnet":
+                self._send_json({"ok": mgr.selections.cancel_magnet(payload.get("request_id"))})
+            elif self.path == "/api/playlist":
+                try:
+                    url = (payload.get("url") or "").strip()
+                    preview = mgr.selections.preview({"mode": "media_page", "url": url})
+                    self._send_json(preview or {"ok": True, "mode": "none"})
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path == "/api/selection":
+                try:
+                    self._send_json(mgr.selections.confirm(payload["token"], payload["indices"], payload.get("preset", "best"),
+                                                          payload.get("destination") or ""))
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path in ("/api/capture", "/api/capture_decision"):
+                try:
+                    if self.path == "/api/capture":
+                        result = transfer_handoff.begin(mgr, payload, _sanitize_filename(payload["name"]))
+                    else:
+                        result = transfer_handoff.decide(mgr, payload)
+                    self._send_json(result)
+                except Exception as e:
+                    self._send_json({"ok": False, "error": clean_error(e)})
+            elif self.path.startswith("/api/focus"):
                 mgr.request_focus()
                 self._send_json({"ok": True})
             elif self.path.startswith("/api/open_ext_folder"):
@@ -3672,7 +4218,8 @@ def run_daemon_server(mgr):
             elif self.path.startswith("/api/smart_submit"):
                 try:
                     u = (payload.get("url") or "").strip()
-                    self._send_json(mgr.smart_submit(u))
+                    self._send_json(mgr.smart_submit(u, payload.get("request_id", ""), payload.get("history_id", ""),
+                                                     payload.get("force_copy") is True, payload.get("destination") or ""))
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
             elif self.path.startswith("/api/smart_add"):
@@ -3688,7 +4235,12 @@ def run_daemon_server(mgr):
                         if not any(host_u == h or host_u.endswith("." + h) for h in KNOWN_MEDIA_HOSTS):
                             fn = _filename_from_headers_or_url(None, target["url"])
                             target = {"mode": "direct_file", "url": target["url"], "filename": fn, "title": fn, "size": 0, "label": "直链"}
-                    if target["mode"] in ("magnet", "torrent", "direct_file"):
+                    if target["mode"] in ("magnet", "torrent"):
+                        with mgr.lock:
+                            mgr.pending_parse_url = target["url"]
+                        mgr.request_focus()
+                        self._send_json({"ok": True, "mode": "parse_requested"})
+                    elif target["mode"] == "direct_file":
                         tid, title, label = mgr.add_aria2_task(target)
                         mgr.toast(f"⚡ 已开始直接下载：{title}", "success")
                         mgr.request_focus()
@@ -3716,15 +4268,20 @@ def run_daemon_server(mgr):
             elif self.path.startswith("/api/settings"):
                 try:
                     with mgr.lock:
-                        for k in DEFAULT_SETTINGS:
-                            if k in payload:
-                                mgr.settings[k] = payload[k]
-                        mc = int(mgr.settings.get("max_concurrent", 2))
-                        mgr.settings["max_concurrent"] = 0 if mc <= 0 else min(5, mc)
-                        save_json(SETTINGS_FILE, mgr.settings)
+                        keys = ("theme_mode", "seed_color", "batch_subfolder") if self.web_client else DEFAULT_SETTINGS
+                        new = {**mgr.settings, **{k: payload[k] for k in keys if k in payload}}
+                        new["max_concurrent"] = max(0, min(5, int(new["max_concurrent"])))
+                        new["capture_min_mb"] = max(0, min(1000000, int(new["capture_min_mb"])))
+                        new["limit_kib"] = max(0, min(10000000, int(new["limit_kib"])))
+                        new["capture_enabled"] = new["capture_enabled"] is True
+                        new["favorite_dirs"] = plan.clean_favorites(new.get("favorite_dirs"))
+                        new["clipboard_monitor"] = new["clipboard_monitor"] is True
+                        save_json(SETTINGS_FILE, new)
+                        mgr.set_clipboard_monitor(new["clipboard_monitor"])
+                        mgr.settings = new
                     mgr.aria2.sync_seeding_policy()
                     mgr.schedule()
-                    self._send_json({"ok": True, "settings": mgr.settings})
+                    self._send_json({"ok": True, "settings": self._settings()})
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
             elif self.path.startswith("/api/add_task"):
@@ -3749,6 +4306,19 @@ def run_daemon_server(mgr):
                             }
                         if direct_url:
                             mgr.parsed[url].setdefault("_dy_streams", {})[val] = [direct_url]
+                    desktop = payload.get("from_compose") is True and not self.web_client
+                    force_copy = desktop and payload.get("force_copy") is True
+                    request_id = str(payload.get("request_id") or "")[:100]
+                    if desktop and request_id and request_id in mgr.submissions:
+                        self._send_json({"ok": True, "task_id": mgr.submissions[request_id]})
+                        return
+                    if desktop and not force_copy:
+                        parsed = mgr.parsed.get(url) or {}
+                        edits = edit_options(payload, val, parsed.get("duration") or 0)
+                        duplicate = plan.duplicate(mgr, dict(url=url, choice=val, **edits))
+                        if duplicate:
+                            self._send_json({"ok": False, "duplicate": duplicate})
+                            return
                     tid = mgr.add_task(
                         url, val, label,
                         direct_url=direct_url,
@@ -3757,6 +4327,9 @@ def run_daemon_server(mgr):
                         batch_subfolder=batch_subfolder,
                         dash_video_url=dash_video_url,
                         dash_audio_url=dash_audio_url,
+                        edits=payload if desktop else None,
+                        destination=payload.get("destination", "") if desktop else "",
+                        request_id=request_id, force_copy=force_copy,
                     )
                     if from_ext:
                         mgr.toast(f"收到浏览器插件下载任务：{payload.get('title') or url}", "info")
@@ -3783,7 +4356,7 @@ def run_daemon_server(mgr):
                 try:
                     text = payload.get("text") or ""
                     preset = payload.get("preset") or "best"
-                    self._send_json(mgr.batch_add_tasks(text, preset))
+                    self._send_json(mgr.batch_add_tasks(text, preset, payload.get("destination") or ""))
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
             elif self.path.startswith("/api/task_action"):
@@ -3800,6 +4373,8 @@ def run_daemon_server(mgr):
                         mgr.pause_all()
                     elif act == "resume_all":
                         mgr.resume_all()
+                    elif act == "retry_failed":
+                        mgr.resume_all(failed_only=True)
                     self._send_json({"ok": True})
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
@@ -3810,12 +4385,21 @@ def run_daemon_server(mgr):
                         do_delete_history(mgr, payload.get("id") or "", bool(payload.get("delete_file")))
                     elif act == "clear":
                         with mgr.lock:
-                            mgr.history = []
-                            mgr._save_history()
+                            if mgr.extra_jobs:
+                                raise ValueError("正在补下附件，请稍后再清空记录")
+                            previous, mgr.history = mgr.history, []
+                            try:
+                                mgr._save_history()
+                            except Exception:
+                                mgr.history = previous
+                                raise
+                        for row in previous:
+                            mgr.selections.cleanup_cache(row)
                     elif act == "open_file":
                         p = payload.get("path") or ""
-                        if p and os.path.exists(p):
-                            os.startfile(p)
+                        if not p or not os.path.exists(p):
+                            raise ValueError("文件已移动或所在磁盘不可用")
+                        os.startfile(p)
                     elif act == "open_folder":
                         do_open_folder(mgr, payload.get("path") or "")
                     self._send_json({"ok": True})
@@ -3841,8 +4425,10 @@ def run_daemon_server(mgr):
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
             elif self.path.startswith("/api/dismiss_clip"):
-                mgr.dismiss_clip()
+                mgr.dismiss_clip(payload.get("ts"))
                 self._send_json({"ok": True})
+            elif self.path == "/api/ytdlp_check":
+                self._send_json(mgr.check_ytdlp_core())
             elif self.path.startswith("/api/ytdlp_update"):
                 self._send_json(mgr.update_ytdlp_core())
             elif self.path.startswith("/api/ytdlp_reset"):
@@ -3852,6 +4438,7 @@ def run_daemon_server(mgr):
             elif self.path.startswith("/api/install_extension"):
                 self._send_json(do_install_extension(payload.get("mode") or "auto"))
             elif self.path.startswith("/api/shutdown"):
+                mgr.prepare_shutdown()
                 self._send_json({"ok": True})
                 def _stop():
                     time.sleep(0.15)
@@ -3897,9 +4484,12 @@ def _start_parent_watchdog(parent_pid, mgr):
                     time.sleep(1.5)
                 except OSError:
                     break
-        mgr.aria2.shutdown()
-        mgr.shutdown_dy_headless()
-        os._exit(0)
+        try:
+            mgr.prepare_shutdown()
+        finally:
+            mgr.aria2.shutdown()
+            mgr.shutdown_dy_headless()
+            os._exit(0)
 
     threading.Thread(target=_watch, daemon=True).start()
 
@@ -3907,6 +4497,12 @@ def _start_parent_watchdog(parent_pid, mgr):
 def main():
     parent_pid = 0
     for i, a in enumerate(sys.argv):
+        if a == "--local-port" and i + 1 < len(sys.argv):
+            global LOCAL_PORT
+            port = int(sys.argv[i + 1])
+            if not 1024 <= port <= 65535:
+                raise ValueError("本地端口超出范围")
+            LOCAL_PORT = port
         if a == "--parent-pid" and i + 1 < len(sys.argv):
             try:
                 parent_pid = int(sys.argv[i + 1])
@@ -3914,6 +4510,7 @@ def main():
                 pass
     export_extension_files()
     mgr = Manager()
+    threading.Thread(target=mgr.monitor_transfers, daemon=True).start()
     _start_parent_watchdog(parent_pid, mgr)
     try:
         run_daemon_server(mgr)

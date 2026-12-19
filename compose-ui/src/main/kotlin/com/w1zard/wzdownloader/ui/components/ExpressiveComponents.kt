@@ -247,7 +247,7 @@ fun ExpressiveTaskCard(
     var errorOverflowing by remember(task.id, task.error) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
-    val pct = if (task.status == "processing") 1f else ((task.progress.toFloat() / 100f).coerceIn(0f, 1f))
+    val pct = (task.progress.toFloat() / 100f).coerceIn(0f, 1f)
     val isActiveWave = task.status == "downloading" || task.status == "processing"
 
     val statusText = when (task.status) {
@@ -255,7 +255,7 @@ fun ExpressiveTaskCard(
         "downloading" -> if (task.phase.isNotBlank()) "下载中（${task.phase}）" else "下载中"
         "processing" -> if (task.phase.isNotBlank()) "处理中：${task.phase}" else "处理中"
         "paused" -> "已暂停"
-        "error" -> "下载失败"
+        "error" -> task.error_stage.ifBlank { "下载" } + "失败"
         else -> task.status
     }
     val statusColor by animateColorAsState(
@@ -330,7 +330,7 @@ fun ExpressiveTaskCard(
 
                 // Material 3 Expressive 动态波浪进度条 (下载中动态波浪，暂停/排队平滑直线)
                 if (isActiveWave) {
-                    if (task.total <= 0L && task.progress <= 0.1) {
+                    if (task.status == "processing" || (task.total <= 0L && task.progress <= 0.1)) {
                         LinearWavyProgressIndicator(
                             modifier = Modifier.fillMaxWidth().height(10.dp)
                         )
@@ -349,12 +349,12 @@ fun ExpressiveTaskCard(
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                FlowRow(
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = String.format("%.1f%%", if (task.status == "processing") 100.0 else task.progress),
+                    if (task.status !in listOf("processing", "queued") && (task.status != "error" || task.progress > 0)) Text(
+                        text = String.format("%.1f%%", task.progress),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface

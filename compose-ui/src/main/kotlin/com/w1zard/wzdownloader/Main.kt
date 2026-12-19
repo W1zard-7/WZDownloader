@@ -36,6 +36,8 @@ import com.w1zard.wzdownloader.ui.screens.*
 import com.w1zard.wzdownloader.viewmodel.AppViewModel
 import com.w1zard.wzdownloader.viewmodel.NavPage
 import com.w1zard.wzdownloader.window.NativeWin32
+import com.w1zard.wzdownloader.window.installTrayMenu
+import com.w1zard.wzdownloader.window.downloadDropTarget
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.jetbrains.skia.Image
@@ -55,7 +57,7 @@ private fun loadInitialSavedSettings(): AppSettings {
     }.getOrDefault(AppSettings())
 }
 
-fun main() {
+fun main(args: Array<String>) {
     if (!NativeWin32.acquireSingleInstanceOrFocusExisting()) {
         return
     }
@@ -69,7 +71,7 @@ fun main() {
     val initWb = initSettings.win_bounds
 
     application {
-        var windowVisible by remember { mutableStateOf(true) }
+        var windowVisible by remember { mutableStateOf("--tray" !in args || !SystemTray.isSupported()) }
         var awtWindowRef by remember { mutableStateOf<ComposeWindow?>(null) }
         var trayIconRef by remember { mutableStateOf<TrayIcon?>(null) }
         var trayHintShown by remember { mutableStateOf(false) }
@@ -91,6 +93,16 @@ fun main() {
                 },
                 onDesktopNotification = { notif ->
                     trayIconRef?.displayMessage(notif.title, notif.body, TrayIcon.MessageType.INFO)
+                },
+                onClipboardDetected = { direct ->
+                    if (!windowVisible || winState.isMinimized || awtWindowRef?.isActive != true) {
+                        val action = if (direct) "立即下载" else "立即解析"
+                        trayIconRef?.displayMessage(
+                            "WZ下载器 · 检测到剪贴板链接",
+                            "打开下载器，点击「$action」继续。",
+                            TrayIcon.MessageType.INFO
+                        )
+                    }
                 }
             )
         }
@@ -144,33 +156,16 @@ fun main() {
             if (SystemTray.isSupported() && iconBytes != null) {
                 runCatching {
                     val awtImg = ImageIO.read(iconBytes.inputStream())
-                    val popup = PopupMenu()
-                    val itemOpen = MenuItem("打开 WZ下载器").apply {
-                        addActionListener {
-                            EventQueue.invokeLater {
-                                windowVisible = true
-                                awtWindowRef?.let { NativeWin32.bringWindowToFront(it) }
-                            }
-                        }
-                    }
-                    val itemResumeAll = MenuItem("全部开始").apply {
-                        addActionListener { vm.taskAction("resume_all") }
-                    }
-                    val itemPauseAll = MenuItem("全部暂停").apply {
-                        addActionListener { vm.taskAction("pause_all") }
-                    }
-                    val itemQuit = MenuItem("退出程序").apply {
-                        addActionListener { quitCleanly() }
-                    }
-                    popup.add(itemOpen)
-                    popup.addSeparator()
-                    popup.add(itemResumeAll)
-                    popup.add(itemPauseAll)
-                    popup.addSeparator()
-                    popup.add(itemQuit)
-
-                    val ti = TrayIcon(awtImg, "WZ下载器", popup).apply {
+                    val ti = TrayIcon(awtImg, "WZ下载器").apply {
+                        installTrayMenu(
+                            scope = vm.scope,
+                            onOpen = vm.onFocusRequested,
+                            onResumeAll = { vm.taskAction("resume_all") },
+                            onPauseAll = { vm.taskAction("pause_all") },
+                            onQuit = ::quitCleanly
+                        )
                         isImageAutoSize = true
+                        addActionListener { vm.onFocusRequested() }
                         addMouseListener(object : MouseAdapter() {
                             override fun mouseClicked(e: MouseEvent) {
                                 if (e.button == MouseEvent.BUTTON1 && e.clickCount >= 2) {
@@ -184,6 +179,7 @@ fun main() {
                     trayIconRef = ti
                 }
             }
+            if (trayIconRef == null) windowVisible = true
             onDispose {
                 trayIconRef?.let { runCatching { SystemTray.getSystemTray().remove(it) } }
             }
@@ -228,7 +224,10 @@ fun main() {
             ) {
                 val isMax = winState.placement == WindowPlacement.Maximized
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().downloadDropTarget { drop ->
+                    vm.acceptDrop(drop.files, drop.links.joinToString("\n"))
+                    true
+                }) {
                     Surface(
                         color = MaterialTheme.colorScheme.background,
                         border = if (isMax) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
@@ -265,6 +264,7 @@ fun main() {
                                         }
                                     )
 
+                                    ClipboardLinkBanner(vm)
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                         Crossfade(targetState = vm.currentPage) { page ->
                                             when (page) {
@@ -301,6 +301,7 @@ fun main() {
 
                     // 全局确认对话框
                     GlobalConfirmationDialogs(vm = vm)
+                    TransferDialogs(vm, showUpdates = windowVisible && !winState.isMinimized)
                 }
             }
         }
@@ -360,7 +361,7 @@ private fun ExpressiveSidebar(
                         Column {
                             Text("WZ下载器", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
                             Text(
-                                "Material 3 Expressive",
+                                "v${vm.appInfo.version}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
