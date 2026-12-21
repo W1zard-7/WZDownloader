@@ -1,11 +1,10 @@
 """YouTube-specific yt-dlp options and bounded media URL refresh."""
 
-import os
 import re
-import shutil
-import sys
 import time
 from urllib.parse import urlsplit
+
+from runtime_components import RUNTIME_NAMES
 
 
 def is_youtube(url):
@@ -17,13 +16,68 @@ def is_youtube(url):
                for d in ("youtube.com", "youtube-nocookie.com", "youtu.be"))
 
 
-def js_runtimes():
-    if getattr(sys, "frozen", False):
-        # Never look in the user's downloads or working directory for an executable.
-        node = os.path.join(sys._MEIPASS, "node", "node.exe")
-        return {"node": {"path": node}} if os.path.isfile(node) else {}
-    return {name: {"path": path} for name in ("node", "deno")
-            if (path := shutil.which(name))}
+def _runtime_error(message):
+    text = str(message).lower()
+    return any(part in text for part in (
+        "error running quickjs", "error running node process", "no supported javascript runtime",
+        "javascript runtime not found", "javascript runtime is unavailable",
+        "challenge solving failed", "error executing javascript", "quickjs execution failed",
+    ))
+
+
+class _RuntimeLog:
+    """Forward yt-dlp messages while retaining only the fact of a JS failure."""
+    def __init__(self, delegate):
+        self.delegate = delegate
+        self.failed = False
+
+    def debug(self, msg):
+        if self.delegate:
+            self.delegate.debug(msg)
+
+    def info(self, msg):
+        if self.delegate:
+            self.delegate.info(msg)
+
+    def warning(self, msg):
+        self.failed |= _runtime_error(msg)
+        if self.delegate:
+            self.delegate.warning(msg)
+
+    def error(self, msg):
+        self.failed |= _runtime_error(msg)
+        if self.delegate:
+            self.delegate.error(msg)
+
+
+def with_runtime_fallback(runtimes, prefer_node, logger, invoke, notify, check_abort=None):
+    # yt-dlp normally ranks Node above QuickJS. Pass only one provider per attempt.
+    choices = [key for key in (("node", "quickjs") if prefer_node else ("quickjs", "node"))
+               if key in runtimes]
+    if not choices and "deno" in runtimes:
+        choices = ["deno"]
+    if not choices:
+        raise RuntimeError("缺少可用的 YouTube 解析环境，请完整解压新版或安装 Node.js 22+。")
+    for index, key in enumerate(choices):
+        if check_abort:
+            check_abort()
+        log = _RuntimeLog(logger)
+        try:
+            return invoke({"js_runtimes": {key: runtimes[key]}, "no_warnings": False, "logger": log})
+        except Exception as exc:
+            if check_abort:
+                check_abort()
+            text = str(exc).lower()
+            if re.search(r"\bhttp(?: error)?\s+\d{3}\b", text) or "subtitle" in text:
+                raise
+            failed = _runtime_error(text) or (log.failed and any(fragment in text for fragment in (
+                "requested format is not available", "no video formats", "no formats found")))
+            if not failed:
+                raise
+            if index + 1 == len(choices):
+                hint = "请检查解析内核和 EJS。" if "node" in runtimes else "可安装 Node.js 22+ 后重试。"
+                raise RuntimeError(f"{RUNTIME_NAMES[key]} 脚本解析失败，{hint}") from exc
+            notify(f"{RUNTIME_NAMES[key]} 脚本解析失败，本次改用 {RUNTIME_NAMES[choices[index + 1]]}。", "info")
 
 
 class YouTubeLogger:
@@ -39,8 +93,8 @@ class YouTubeLogger:
 
     def warning(self, msg):
         text = str(msg).lower()
-        if "javascript runtime" in text or "challenge solving failed" in text or "solver scripts" in text:
-            self.reason = "JavaScript 解析异常，请检查设置中的 Node.js 和 EJS 版本。"
+        if _runtime_error(text) or "javascript runtime" in text or "solver scripts" in text:
+            self.reason = "JavaScript 解析异常，请到「关于」检查运行环境和 EJS 版本。"
         elif not self.reason and ("po token" in text or "sign in" in text):
             self.reason = "部分格式需要额外验证，请确认当前账号有权播放。"
 

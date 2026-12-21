@@ -30,6 +30,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.w1zard.wzdownloader.api.GenericResp
+import com.w1zard.wzdownloader.api.ComponentUpdate
+import com.w1zard.wzdownloader.api.ToolReport
 import com.w1zard.wzdownloader.api.SmartSubmitResp
 import com.w1zard.wzdownloader.api.StateResp
 import com.w1zard.wzdownloader.window.DesktopActions
@@ -192,8 +194,72 @@ class AppViewModel(
             .onFailure { showMessage(it.message ?: "无法修改启动设置") }
     }
 
+    var toolReport by mutableStateOf<ToolReport?>(null)
+    var toolAction by mutableStateOf("")
+        private set
+
+    fun manageTool(action: String, key: String = "") {
+        if (action == "cancel") {
+            scope.launch { CoreClient.toolAction("cancel") }
+            return
+        }
+        if (toolAction.isNotEmpty()) return
+        toolAction = action
+        if (toolReport == null) toolReport = ToolReport()
+        scope.launch {
+            try {
+                val report = CoreClient.toolAction(action, key)
+                toolReport = if (report.tools.isNotEmpty()) report
+                             else report.copy(tools = toolReport?.tools.orEmpty())
+            } finally {
+                toolAction = ""
+            }
+        }
+    }
+
+    var componentUpdate by mutableStateOf(ComponentUpdate())
+        private set
+    var updateHidden by mutableStateOf(false)
+
+    fun requestComponents(install: Boolean = false) {
+        val app = release?.takeIf { it.incremental } ?: return
+        if (componentUpdate.busy || install && componentUpdate.state != "ready") return
+        componentUpdate = if (install) componentUpdate.copy(state = "preparing", msg = "正在准备新版目录…")
+                          else ComponentUpdate(state = "checking", msg = "正在检查可复用的文件…")
+        scope.launch {
+            var action = if (install) "install" else "plan"
+            while (isActive) {
+                val status = CoreClient.updateComponents(action, app.version)
+                componentUpdate = when {
+                    !status.ok -> ComponentUpdate(state = "error", msg = status.error)
+                    status.version != app.version -> ComponentUpdate(state = "error", msg = "更新版本已变化，请重新检查。")
+                    else -> status
+                }
+                if (!componentUpdate.busy) break
+                delay(350)
+                action = "status"
+            }
+            if (updateHidden) {
+                // A preview still needs consent. Tell the user where it is without interrupting downloads.
+                showMessage(if (componentUpdate.state == "ready") "增量检查完成，可在「关于」查看"
+                            else componentUpdate.msg + " 在「关于」查看。")
+            }
+        }
+    }
+
+    fun cancelComponentUpdate() {
+        val version = release?.version ?: return
+        scope.launch { CoreClient.updateComponents("cancel", version) }
+    }
+
     fun checkRelease(manual: Boolean = true) {
-        if (checkingRelease) return
+        if (updateHidden && release != null) {
+            updateHidden = false
+            return
+        }
+        if (checkingRelease || componentUpdate.busy) return
+        updateHidden = false
+        componentUpdate = ComponentUpdate()
         checkingRelease = true
         scope.launch {
             val r = CoreClient.checkRelease()

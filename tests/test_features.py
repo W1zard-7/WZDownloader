@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from media_lists import MagnetPreview, SelectionStore, bili_list, magnet_metadata, torrent_files
-from transfer_options import edit_options, latest_release, output_dir
+from transfer_options import edit_options, output_dir
+from engine.release_update import latest_release
 
 VIDEO = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
 SEED = (b"d4:infod5:filesld6:lengthi4e4:pathl3:dir5:a.txteed6:lengthi6e"
@@ -413,7 +414,7 @@ class Features(unittest.TestCase):
         self.assertFalse(a.exists())
         self.assertTrue(b.exists() and c.exists())
 
-    @patch("transfer_options.urllib.request.build_opener")
+    @patch("engine.release_update.urllib.request.build_opener")
     def test_version_and_download_origin(self, op):
         link = "https://github.com/W1zard-7/WZDownloader/releases/download/v2.10.0/WZDownloader_x64.zip"
         data = dict(tag_name="v2.10.0", body="Notes", assets=[

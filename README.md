@@ -1,100 +1,81 @@
 <div align="center">
 
-<img src="docs/assets/app-icon.png" alt="WZDownloader Icon" width="88" height="88" />
+<img src="docs/assets/app-icon.png" alt="WZ 下载器" width="80" height="80" />
 
-# WZDownloader（WZ下载器）v3.0.0
+# WZDownloader · WZ 下载器 v3.0.0
 
-Windows 多媒体与文件下载器，支持视频解析、批量选集、文件直链与 BT 下载。
+Windows 多媒体与文件下载器，支持 4K 视频、播放列表、直链和 BT 选文件。
 
-**[下载 Windows x64 免安装版](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)** · [浏览器扩展](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_Pro_v3.0.0.zip) · [更新说明](docs/RELEASE_NOTES_v3.0.0.md)
+**[下载 Windows x64 免安装版 · 126.55 MiB](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)**　·　[更新说明](docs/RELEASE_NOTES_v3.0.0.md)　·　[全部下载文件](https://github.com/W1zard-7/WZDownloader/releases/tag/v3.0.0)
 
-[![Release](https://img.shields.io/github/v/release/W1zard-7/WZDownloader?color=636BBD&style=for-the-badge&label=Release)](https://github.com/W1zard-7/WZDownloader/releases)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows)](https://github.com/W1zard-7/WZDownloader/releases)
-[![UI](https://img.shields.io/badge/UI-Material%203%20Expressive-1F8E5A?style=for-the-badge&logo=materialdesign)](https://m3.material.io/)
-[![Stack](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin)](https://www.jetbrains.com/compose-multiplatform/)
-[![License](https://img.shields.io/badge/License-MIT-C88412?style=for-the-badge)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/W1zard-7/WZDownloader?color=636BBD&style=flat-square&label=Release)](https://github.com/W1zard-7/WZDownloader/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square)](https://github.com/W1zard-7/WZDownloader/releases)
+[![Stack](https://img.shields.io/badge/Kotlin-Compose%20Desktop-7F52FF?style=flat-square)](https://www.jetbrains.com/compose-multiplatform/)
+[![License](https://img.shields.io/badge/License-MIT-1F8E5A?style=flat-square)](LICENSE)
 
-[✨ 效果演示](#-效果演示) · [🚀 直接下载](#-直接下载推荐) · [🔥 核心特性](#-核心特性) · [🧩 浏览器扩展](#-配套浏览器扩展) · [🛠️ 源码构建](#️-源码运行与本地构建)
+<a href="https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Demo.mp4"><img src="docs/assets/demo.gif" width="864" alt="WZ 下载器 v3.0.0 演示，选择 4K 画质、查看队列、搜索记录、切换主题并管理独立工具" /></a>
+
+[查看高清演示 · 22 秒](docs/assets/demo.mp4)　·　[下载 MP4](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Demo.mp4)　·　[界面截图](#界面截图)　·　[本地构建](#本地构建)
 
 </div>
 
----
+> **如果你已下载过 v3.0.0，请手动换包。** 12 月 21 日更新的优化版沿用原版本号，旧版不会弹出升级提醒。新版「设置 → 软件与内核更新」里有「管理工具」按钮。
 
-> **免责声明 / Legal Disclaimer**  
-> 本项目仅供个人学习、技术研究与本地媒体归档使用。请**仅下载您本人拥有版权或已获得合法授权的内容**，并严格遵守各平台服务条款及所在地法律法规。本项目不含任何收费、广告或 DRM 破解功能；因使用本项目产生的任何版权、合规或其他法律后果均由使用者自行承担，与作者无关。
+## 安装与升级
 
----
+1. 下载 [Windows 完整包](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)。程序自带 Java、下载内核、浏览器扩展与完整 FFmpeg，无需另装 Python 或 Node.js。可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/SHA256SUMS.txt) 核对文件。
+2. 如果正在使用旧版，请先暂停任务，从系统托盘退出。将 ZIP **完整解压到新目录**，保留 `app` 和 `runtime` 文件夹，双击 `WZDownloader.exe`。现有设置、下载记录与未完成任务会沿用。
+3. 使用浏览器扩展时请重新加载扩展并刷新网页。如有旧快捷方式，请更新启动路径。开机静默启动和浏览器自动接管默认关闭，需要时可在设置里开启。
 
-## ✨ 效果演示
+文件名以 `WZ-v3.0.0-` 开头的是更新组件，正常安装只需完整包。
 
-### v3.0.0 任务与下载记录
+## v3.0.0 更新亮点
 
-| 只重试失败项，保留暂停任务 | 从下载记录单独补下字幕 |
+| 你想做什么 | 在哪里操作 |
 | --- | --- |
-| ![任务列表](docs/assets/v3-tasks.png) | ![下载记录](docs/assets/v3-history.png) |
+| 选择当前视频或整套节目 | 粘贴链接先预览当前视频。需要多集时点「播放列表」，按标题、序号或范围勾选，沿用所选画质和目录。 |
+| 在几个下载目录间切换 | 点「保存至」切换默认目录、上次位置或已固定的常用目录。提交前能看到磁盘余量和预估占用。 |
+| 找回失败和暂停的任务 | 新任务排在顶部。「只重试失败项」保留手动暂停的任务。重启后可继续未完成的任务。 |
+| 保护已有文件 | 提交前提醒重复任务，遇到同名文件自动编号。下载记录支持补下字幕、保存封面和定位转码前的原片。 |
+| 诊断下载问题 | 打开「关于 → 一键自检」检查本地组件。可复制诊断摘要，里面仅含版本和状态。 |
+| 单独更新下载工具 | 「设置 → 软件与内核更新 → 管理工具」分别检查 aria2、QuickJS-NG 和完整 FFmpeg，可恢复随包版。yt-dlp 和 EJS 仍支持配套更新。 |
 
-以上为窄窗口下使用示例数据渲染的界面。
+### 体积与架构
 
-<details>
-<summary>查看早期版本的完整界面和操作演示</summary>
+- Windows ZIP 从 **200.92 MiB 降至 126.55 MiB**，缩小约 **37%**。内核启动时解压的临时文件从 231.23 MiB 降至 27.84 MiB。FFmpeg 9.0.2 与原包逐字节一致。
+- Java 21 只保留桌面所需模块，按需打包扩展图标。YouTube 解析自带 QuickJS-NG，也可优先使用已安装的 Node.js 22+。
+- 下载内核拆分为解析、调度、传输、记录和更新模块。后续版本提供清单时，「关于 → 检查更新」可预览下载量。确认后只下载变化的组件，复用其余文件，在旧目录旁生成新版。
 
+[查看测试结果](docs/QA_v3.0.0.md) · [了解打包与组件更新](docs/ARCHITECTURE_v3.0.0.md)
 
-<div align="center">
+## 界面截图
 
-<img src="docs/assets/demo.gif" alt="WZDownloader v2.0.0 Material 3 Expressive Demo" width="840" />
+以下截图和演示视频使用 v3.0.0 的实际界面组件与示例数据。任务、进度和速度仅用于展示。点击图片可查看大图。
 
-<sub>▲ 原生 Jetpack Compose 硬件加速直绘（0% WebView）：侧边栏弹性形变、5 套 M3 Tonal 动态主题色与深浅色实时切换（<a href="docs/assets/demo.mp4">查看高清 MP4 演示视频</a>）</sub>
+| 选择 4K 画质和保存位置 | 实时查看下载、合并与排队 |
+| --- | --- |
+| [![画质与保存位置](docs/assets/01-home-parse.png)](docs/assets/01-home-parse.png) | [![任务进度](docs/assets/02-tasks-wavy.png)](docs/assets/02-tasks-wavy.png) |
+| **只重试失败的任务** | **搜索记录与打开本地文件** |
+| [![失败项重试](docs/assets/v3-tasks.png)](docs/assets/v3-tasks.png) | [![下载历史](docs/assets/v3-history.png)](docs/assets/v3-history.png) |
+| **管理下载路径和并发数** | **安装浏览器扩展** |
+| [![文件管理和下载队列](docs/assets/v3-path.png)](docs/assets/v3-path.png) | [![浏览器插件](docs/assets/04-extension.png)](docs/assets/04-extension.png) |
+| **切换主题和启动检查** | **查看独立工具与随包版本** |
+| [![外观和更新设置](docs/assets/03-settings-themes.png)](docs/assets/03-settings-themes.png) | [![管理独立工具](docs/assets/v3-tools.png)](docs/assets/v3-tools.png) |
 
-</div>
+## 支持的下载方式
 
-<br />
+- **视频与图片**　B 站、YouTube（含 Shorts）、抖音、X、Instagram。支持音视频分轨合并、片段截取、转码、MP3 / M4A / FLAC 导出、字幕和封面。画质与可用格式取决于来源和账号权限。
+- **直链与种子**　支持 HTTP / HTTPS 文件、磁力链接、BT 种子和迅雷链接。可勾选 BT 文件，更新公共 Tracker，查看磁力连接进度或取消等待。
+- **批量与队列**　支持多行粘贴、拖放链接、TXT 导入、下载限速、自动分类和完成通知。剪贴板监测可单独开启。
+- **浏览器扩展**　支持 Chromium 系浏览器的视频识别、右键发送和桌面端唤醒。使用自动接管时，桌面端收到数据才确认交接。
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/01-home-parse.png" alt="新建下载与画质解析" />
-      <br />
-      <sub><b>新建下载 & 多画质解析</b>（深色 · 经典靛紫）</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/02-tasks-wavy.png" alt="任务队列与动态波浪进度条" />
-      <br />
-      <sub><b>任务队列 & 原生波浪进度条</b>（深色 · 翡翠绿 · 100+ MB/s）</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/03-settings-themes.png" alt="Material 3 动态主题与设置" />
-      <br />
-      <sub><b>5 套 M3 动态种子色 & 全局配置</b>（深色 · 经典靛紫）</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/04-extension.png" alt="浏览器插件一键置入" />
-      <br />
-      <sub><b>浏览器插件一键置入引导</b>（浅色 · Google 蓝）</sub>
-    </td>
-  </tr>
-</table>
+请仅下载本人拥有版权或获准保存的内容，遵守平台服务条款及适用法律。反馈故障时请勿附带账号凭据和临时签名链接。
 
----
+## 浏览器扩展
 
-</details>
+完整版内置 WZ 下载器 Pro v3.0.0。进入「浏览器插件 → 打开插件目录」，在 Edge 或 Chrome 的扩展管理页开启开发人员模式，选择「加载解压缩的扩展」，再选择插件目录。若使用独立 ZIP，请先完整解压。
 
-## 🚀 直接下载（推荐）
-
-从 [v3.0.0 发布页](https://github.com/W1zard-7/WZDownloader/releases/tag/v3.0.0) 下载 Windows x64 免安装包。升级前请退出托盘中的旧版，将完整压缩包解压到新目录，双击 **`WZDownloader.exe`**。已安装扩展的用户请重新加载新版扩展并刷新网页。
-
-浏览器下载自动接管和开机静默启动默认关闭，可在设置中分别开启。
-
-- **开箱即用**：已内置精简 JRE 21 运行时、零 WebView 独立守护内核 `wzcore.exe`、`FFmpeg` 与 `aria2 1.37.0`，并随附 Node.js 与 yt-dlp-ejs，**无需单独安装 Java、Python 或 Node.js**。
-- **扩展内置**：配套 **Material 3 Expressive 浏览器扩展 (`WZ下载器 Pro v3.0.0`)** 已随主程序打包，打开软件进入「**浏览器插件**」页即可一键引导安装。
-- **完整性校验**：下载后可使用同页附带的 `SHA256SUMS.txt` 校验压缩包哈希值。
-
----
-
-## v3.0.0 升级提示
-
-新增失败项重试、重复下载提醒、常用目录、磁盘空间检查、补下字幕与封面、组件自检。启动更新提醒合并显示。可直接升级到本版，使用浏览器扩展时请同步重新加载。详见 [v3.0.0 使用说明](docs/RELEASE_NOTES_v3.0.0.md) 与 [验收清单](docs/QA_v3.0.0.md)。
+[单独下载扩展](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_Pro_v3.0.0.zip) · [油猴脚本](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/wzdownloader.user.js)
 
 <details>
 <summary>查看 2.1 系列迭代记录</summary>
@@ -143,28 +124,6 @@ Windows 多媒体与文件下载器，支持视频解析、批量选集、文件
 
 </details>
 
-## 🔥 核心特性
-
-| 维度 | 核心能力 |
-| :--- | :--- |
-| **🎨 原生 M3 Expressive 视觉** | 基于 **Kotlin + Jetpack Compose Multiplatform Desktop** 与 Skia GPU 硬件加速直绘（**0% WebView、0% React**）；支持 Windows 11 原生 DWM 圆角阴影、无边框可拖拽顶栏、8 方向自由缩放与宽窄屏自适应侧边栏。 |
-| **🌊 弹性物理动效与主题** | 采用稳定版 `MaterialExpressiveTheme` + `MotionScheme.expressive()` 物理弹簧动画、原生 **`LinearWavyProgressIndicator` 动态波浪进度条**、按压形态渐变按钮，支持 **深色 / 浅色 / 跟随系统** × **5 套 M3 Tonal 种子色**（经典靛紫 / Google 蓝 / 翡翠绿 / 琥珀橙 / 樱花粉）。 |
-| **⚡ 直链 / 磁力 / BT 引擎 (`aria2`)** | 粘贴 `.glb`/`.obj`/`.svg`/`.zip`/`.7z`/`.exe`/`.iso`/`.pdf` 等任意文件直链回车直下（最高 **16 线程**，自动保留原文件名）；原生支持 `magnet:?` 磁力链接、`.torrent` 种子与 `thunder://` 等专用链解码，内置公共 BT Tracker 一键在线同步与下载完自动停止做种。 |
-| **🎬 全网流媒体与无损原图 (`yt-dlp`)** | 支持 **B站**（1080P/4K DASH 与动态图集无损原图，自动切 UPOS 高速镜像防断流）、**YouTube**、**X (Twitter)**、**Instagram**（贴文/Reels/快拍/多图 + 内置全屏高清预览灯箱）、**抖音**（无水印视频与图集）；支持 MP3/M4A/FLAC 提取、SRT/内嵌字幕、封面与元数据写入、浏览器 Cookie 导入及 `yt-dlp` 在线热更新。 |
-| **🛡️ 稳定轻量架构** | 守护内核 `wzcore.exe` 内置 `--parent-pid` Win32 进程看门狗，主界面退出或异常终止时自动清理后台进程与 `aria2c`，零残留；支持系统托盘后台静默下载、剪贴板自动监测与多行混合批量导入。 |
-
----
-
-## 🧩 配套浏览器扩展
-
-内置 **WZ下载器 Pro (`v3.0.0`)** Chromium Manifest V3 扩展与免开发者模式油猴脚本：
-
-- **同款 Material 3 Expressive 视觉**：弹窗采用原生零框架 M3 Expressive 设计（形变按钮、SVG 动态波浪进度条、M3 开关），并与桌面端 **双向实时同步深浅色与 5 套动态主题色**。
-- **网页右键一键直下**：在任意网页的文件链接、图片或选中磁力/迅雷文本上右键点击 **`⚡ 使用 WZ下载器 下载`** 即可直接推送下载。
-- **跨端自动唤醒**：即使桌面端尚未打开，点击插件内「桌面端合并下载」「发送到桌面端」或右键下载，均可通过 `wzdownloader://` 协议自动唤醒桌面端接力执行。
-
----
-
 ## 📁 目录结构
 
 ```text
@@ -179,7 +138,15 @@ WZDownloader/
 │       ├── viewmodel/       # 状态轮询与全局交互调度 ViewModel
 │       ├── window/          # JNA Win32 单实例锁、DWM 圆角、协议注册与原生文件对话框
 │       └── ui/              # Expressive 波浪进度条/形变按钮组件与 6 大功能页面
-├── core_daemon.py           # 零 WebView 后台下载与解析守护内核 (yt-dlp + aria2 调度)
+├── core_daemon.py           # 服务入口、共享状态、配置迁移、启动和退出
+├── engine/                  # 任务和更新模块
+│   ├── api_server.py        # 桌面与浏览器请求
+│   ├── resolver.py           # 媒体解析和站点适配
+│   ├── queue.py              # 排队、并发、批量任务
+│   ├── worker.py             # 下载执行、文件发布和历史保存
+│   ├── release_update.py     # 版本检查与分组件下载
+│   ├── tool_store.py         # 工具更新、校验和恢复
+│   └── offline_update.py     # 本地增量升级入口
 ├── transfer_files.py        # 任务临时目录、断点校验、同名保护和成品保存
 ├── transfer_plan.py         # 重复匹配、批量预设和磁盘容量估算
 ├── transfer_handoff.py      # 处理浏览器接管的试传和确认
@@ -187,8 +154,11 @@ WZDownloader/
 ├── media_lists.py           # 播放列表、BT 选文件和种子缓存
 ├── history_extras.py        # 单独保存字幕与封面
 ├── component_check.py       # 本地组件自检与版本信息
+├── runtime_components.py    # 解析环境探测和 FFmpeg 路径
+├── tools/                   # 校验 QuickJS-NG、生成并验证 ZIP
 ├── tests/                   # 内核、扩展与打包回归
 ├── bin/
+│   ├── quickjs/             # QuickJS-NG 许可和已校验的本地构建缓存
 │   ├── aria2c.exe           # 内置 aria2 1.37.0 (x64) 多线程与 BT/磁力引擎
 │   └── COPYING.aria2.txt    # aria2 GPL-2.0 许可证文本
 ├── extension/               # Material 3 Expressive 浏览器扩展 (Manifest V3) 与油猴脚本
@@ -204,19 +174,20 @@ WZDownloader/
 
 ---
 
-## 🛠️ 源码运行与本地构建
+## 本地构建
 
-开发环境需要 **Windows 10 / 11**、**JDK 21**、**Python 3.10+** 与 **Node.js 22+**（官方 Windows 发行版，保留 node.exe 同目录的 LICENSE 文件）：
+开发环境需要 **Windows 10 / 11 x64**、**JDK 21** 与 **Python 3.11+**。首次构建时从 QuickJS-NG 官方仓库下载固定版本，校验 SHA-256 后缓存到 bin/quickjs。已缓存时可离线复用。运行浏览器扩展单元测试另需 Node.js 22+。
 
 ```powershell
 # 1. 安装守护内核依赖
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe tools\prepare_quickjs.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 
 # 2. 打包 Python 内核与桌面端。修改 Python 后需重新构建以替换旧内核
 .\打包构建_build.bat
-# 输出目录：compose-ui\build\compose\binaries\main\app\WZDownloader\
+# dist 目录含完整包、独立扩展、组件目录和校验文件
 ```
 
 ---
@@ -229,6 +200,8 @@ python -m venv .venv
 
 「设置 → 软件与内核更新」显示 yt-dlp、EJS 和 JavaScript 运行环境。旧版的单独内核更新无法补齐这些组件，首次升级需完整解压新版。后续内核更新会同时校验匹配的 EJS，停止活动下载后重载生效。
 
+程序在 Windows 的 Program Files 和当前用户的本地 Programs 目录下检测 nodejs/node.exe。若已安装可用的 Node.js 22+，默认优先使用它以缩短解析等待时间。可在「设置 → 软件与内核更新」关闭「优先使用本机 Node.js 解析 YouTube」，改用内置 QuickJS-NG。两者都可用时，脚本执行失败会自动切换一次。未安装 Node.js 也能直接使用内置环境。
+
 YouTube 媒体地址返回 403 时，程序从原视频页重新解析一次，尝试继续未完成的下载。如果仍然失败，请在同一网络下检查原视频的播放权限，保留任务和临时文件。反馈问题时只需提供公开视频页面、应用与内核版本、画质和错误提示。请勿附带 Cookie、账号凭据或包含临时签名的媒体地址。
 
 ## 📜 开源协议与第三方组件致谢
@@ -240,7 +213,8 @@ YouTube 媒体地址返回 403 时，程序从原视频页重新解析一次，�
 - **[Kotlin & Kotlinx Serialization / Coroutines](https://kotlinlang.org/)** — Apache-2.0
 - **[Java Native Access (JNA)](https://github.com/java-native-access/jna)** — Apache-2.0 / LGPL-2.1+
 - **[yt-dlp](https://github.com/yt-dlp/yt-dlp)**、**[yt-dlp-ejs](https://github.com/yt-dlp/ejs)** — Unlicense
-- **[Node.js](https://nodejs.org/)** — MIT 及其随附第三方许可
+- **[QuickJS-NG](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0)** — [MIT](bin/quickjs/LICENSE)
+- **[Node.js](https://nodejs.org/)** 为可选兼容环境，使用本机已安装的版本
 - **[aria2](https://github.com/aria2/aria2)** — GPL-2.0-or-later（独立子进程 JSON-RPC 调用；随附许可证见 [`bin/COPYING.aria2.txt`](bin/COPYING.aria2.txt)）
 - **[FFmpeg](https://ffmpeg.org/)** — LGPL v2.1+ / GPL v2+（经 `imageio-ffmpeg` 提供）
 

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -32,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(BODY)
 
 
-def verify(exe, version, tmp):
+def verify(exe, version, tmp, *, standalone=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -87,6 +88,26 @@ def verify(exe, version, tmp):
             assert report["ok"] and report["checks"][2]["state"] == "unknown"
             assert all(c["state"] != "error" for c in report["checks"])
             assert not any(part in json.dumps(report) for part in ["http", "Cookie", "username"])
+            if tuple(map(int, version.split("."))) >= (3, 1, 0):
+                assert "QuickJS-NG" in info["js_runtime"]
+                assert any(c["title"] == "QuickJS-NG" and c["state"] == "ok" for c in report["checks"])
+                assert ping["settings"]["prefer_node"]
+                assert not api("settings", {"prefer_node": False})["settings"]["prefer_node"]
+                assert api("settings", {"prefer_node": True})["settings"]["prefer_node"]
+            if tuple(map(int, version.split("."))) >= (3, 2, 0):
+                assert api("components", dict(action="status", version=version))["state"] == "idle"
+                tools = api("tools", dict(action="local"))
+                assert tools["ok"] and {t["key"] for t in tools["tools"]} == {"media", "quickjs", "aria2"}
+                assert all(t["restore"] is standalone and not t["version"] for t in tools["tools"])
+                assert not api("tools", dict(action="install", key="media"))["ok"]
+                assert not api("components", dict(action="install", version=version))["ok"]
+                for origin in ("chrome-extension://" + "a" * 32, "http://127.0.0.1:" + str(port)):
+                    try:
+                        api("components", dict(action="plan", version=version), origin=origin)
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 403
+                    else:
+                        raise AssertionError("component update must only accept native requests")
             assert api("ping?extension_version=" + version, origin="chrome-extension://" + "a" * 32)["ok"]
             assert api("diagnostics", {})["checks"][2]["state"] == "ok"
             disk = api("storage", dict(size=1048576, choice="v:2160", transcode=True))

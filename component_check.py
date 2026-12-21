@@ -5,7 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from youtube_support import js_runtimes
+from runtime_components import RUNTIME_NAMES, installed_runtimes
 
 VERSION = re.compile(r"\d+(?:\.\d+){1,4}")
 
@@ -38,7 +38,7 @@ def report(app_version, observed, manifest, ytdlp, ejs, ffmpeg, aria):
         ejs_ready = bool(expected == ejs and solver.core() and solver.lib())
     except Exception:
         ejs_ready = False
-    node = probe(js_runtimes().get("node", {}).get("path"), "--version", r"^v")
+    runtimes = installed_runtimes()
     observed = version(observed)
     checks = []
 
@@ -52,7 +52,10 @@ def report(app_version, observed, manifest, ytdlp, ejs, ffmpeg, aria):
     add("本次启动已连接扩展", observed, observed == packaged, unknown=not observed)
     add("yt-dlp", ytdlp)
     add("EJS", ejs, ejs_ready)
-    add("Node.js", node, bool(node and int(node.split(".")[0]) >= 22))
+    if "quickjs" not in runtimes:
+        add("QuickJS-NG", "", False)
+    for key, (_, number) in runtimes.items():
+        add(RUNTIME_NAMES[key], number)
     add("FFmpeg", probe(ffmpeg, "-version", r"ffmpeg version\s+(?:n|v)?"))
     add("aria2", probe(aria, "--version", r"aria2 version\s+"))
     return {"ok": True, "checks": checks}

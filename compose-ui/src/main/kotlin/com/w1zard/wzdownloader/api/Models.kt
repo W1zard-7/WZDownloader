@@ -14,6 +14,7 @@ data class WinBounds(
 @Serializable
 data class AppSettings(
     val capture_enabled: Boolean = false,
+    val prefer_node: Boolean = true,
     val capture_min_mb: Int = 5,
     val capture_exclude: String = "",
     val limit_kib: Int = 0,
@@ -177,7 +178,7 @@ data class SmartSubmitResp(
 data class AppInfo(
     val name: String = "WZ下载器",
     val version: String = "3.0.0",
-    val updated: String = "2026-12-20",
+    val updated: String = "2026-12-21",
     val author: String = "W1zard",
     val author_url: String = "https://github.com/W1zard-7",
     val repo_url: String = "https://github.com/W1zard-7/WZDownloader",
@@ -212,12 +213,41 @@ data class GenericResp(
     val titles: List<String> = emptyList(),
     val version: String = "",
     val updated: Boolean = false,
+    val incremental: Boolean = false,
     val update_available: Boolean = false,
     val need_restart: Boolean = false,
     val removed: Boolean = false,
     val text: String = "",
     val path: String = ""
 )
+
+@Serializable
+data class ToolVersion(
+    val key: String, val title: String, val current: String,
+    val version: String = "", val size: Long = 0, val restore: Boolean = false
+)
+
+@Serializable
+data class ToolReport(
+    val ok: Boolean = false,
+    val msg: String = "",
+    val tools: List<ToolVersion> = emptyList()
+)
+
+@Serializable
+data class ComponentUpdate(
+    val ok: Boolean = false,
+    val state: String = "idle",
+    val version: String = "",
+    val components: List<String> = emptyList(),
+    val total: Long = 0,
+    val received: Long = 0,
+    val msg: String = "",
+    val path: String = "",
+    val error: String = ""
+) {
+    val busy get() = state == "checking" || state == "preparing"
+}
 
 @Serializable
 data class SettingsWrapResp(

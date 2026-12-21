@@ -1,24 +1,40 @@
 # WZ下载器 v3.0.0 验收记录
 
-2026 年 12 月 20 日 · Windows x64 · 对照 [v2.1.7 检查清单](REVIEW_v2.1.7.md)
+2026 年 12 月 21 日 · Windows x64 · [升级说明](RELEASE_NOTES_v3.0.0.md) · [架构与打包](ARCHITECTURE_v3.0.0.md)
 
-推荐直接使用 [v3.0.0](RELEASE_NOTES_v3.0.0.md)。[v2.1.8](RELEASE_NOTES_v2.1.8.md) 和 [v2.1.9](RELEASE_NOTES_v2.1.9.md) 各自保留了对应阶段的本地构建，三个版本均已做同名文件保护和打包内核测试。
+## 两次 v3.0.0 构建对比
+
+| 测试项 | 12 月 20 日原包 | 12 月 21 日优化包 |
+| --- | ---: | ---: |
+| Windows 完整 ZIP | 200.92 MiB | 126.55 MiB |
+| 解压后文件合计 | 265.10 MiB | 238.79 MiB |
+| Java 运行时 | 78.01 MiB | 56.67 MiB |
+| 内核启动时释放的临时文件 | 231.23 MiB | 27.84 MiB |
+| 首次本机接口响应时间中位数 | 2.21 秒 | 0.78 秒 |
+
+体积按 1 MiB = 1,048,576 字节计算。两版各用临时配置交替启动内核 4 次，计时从创建进程到本机接口响应，仅代表本次设备和环境。此项不含桌面渲染或站点解析耗时。
+
+- 本次完整包为 132,698,858 字节，SHA-256 为 `28dbfe4c761811b33767a9728151901ea98d72354462a0dbb7071660f4646320`。完整包和各组件可用 [SHA256SUMS.txt](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/SHA256SUMS.txt) 核对。
+- FFmpeg 9.0.2 共 105,423,872 字节，与原包内核中提取的文件逐字节相同。用本地合成信号完成 H.264/AAC 合并、剪辑转码、MP3、M4A、FLAC 导出及解码。
+- 在中文临时目录将本地 v2.1.9 测试包分别通过离线升级程序和模拟发布接口升级，两个结果与完整包的 222 个文件逐一比对 SHA-256，原版与额外的测试文件均未变化。在线演练复用界面依赖，获取其余六个组件。离线演练通过命令行选择旧版。此测试使用本地样本，公开的同版本换包请使用完整 ZIP。
+- 三个独立工具均用正式组件包验证安装、重启识别和恢复随包版。另测异常路径、损坏资源、取消、降级、空间不足和缓存复用。
+- 桌面端在开发环境和完整包自带的 JRE 21.0.13.1 下均通过离屏回归。使用测试入口与本机模拟服务检查选集、设置、任务、历史、组件下载确认和工具管理。README 的界面演示使用独立示例数据。
 
 ## 实测结果
 
 | 检查 | 结果 |
 | --- | --- |
-| v3.0.0 自动化回归 | Python 77 项和 Node.js 14 项全部通过。另运行了 Compose 桌面回归、打包内核测试和本机 HTTP 样本测试。 |
+| v3.0.0 自动化回归 | Python 104 项和 Node.js 14 项全部通过。另运行了 Compose 桌面回归、打包内核测试和本机 HTTP 样本测试。 |
 | v2.1.8 / v2.1.9 | 对应版本分别通过 60 / 66 项 Python 测试、13 / 14 项扩展测试。两个版本均额外通过 v3.0.0 的音频同名保护测试。 |
 | 打包内核 | 在独立临时配置下启动实际的 `wzcore.exe`。aria2 从回环服务下载项目图标组成的二进制样本，旧文件保留，新文件带编号，完成记录的路径和内容正确。v3.0.0 再次提交时识别到已有记录。 |
-| 本地组件 | v3.0.0 内置扩展 3.0.0，yt-dlp 2026.12.12，EJS 0.9.0，Node.js 26.14.0，FFmpeg 9.0.2，aria2 1.37.0。未连接的浏览器扩展显示未知，模拟扩展上报后可显示版本。 |
+| 本地组件 | v3.0.0 内置扩展 3.0.0，yt-dlp 2026.12.12，EJS 0.9.0，QuickJS-NG 0.18.0，FFmpeg 9.0.2，aria2 1.37.0。未连接的浏览器扩展显示未知，模拟扩展上报后可显示版本。Node.js 22+ 为可选的本机加速环境。 |
 | 桌面交互 | 使用实际视图模型连接本地测试服务，覆盖连续重下、重复提交、插件排队、选集、换目录、磁盘提示、诊断和更新。对 564、696、805 像素宽的内容区离屏渲染，复查窄屏历史、任务、设置和首页。 |
 | 升级数据 | 在临时目录创建旧版设置、历史、未完成任务与原文件。连续两次载入保留设置和历史，旧任务恢复为暂停。取消后无归属的直链断点仍在。 |
 | 构建与静态检查 | Python 依赖一致性、Ruff F/E9/B、扩展 JavaScript 语法、Git 差异空白检查和 Gradle 离线构建通过。 |
 
 ## 原清单逐项核对
 
-下表按原检查编号记录 v3.0.0 的处理方式和证据。模拟结果限于列出的场景。
+下表按 [原检查清单](REVIEW_v2.1.7.md) 的编号保留 v3.0.0 功能测试记录。模拟结果限于列出的场景。
 
 | 编号 | 处理与验证 |
 | --- | --- |
@@ -52,6 +68,7 @@
 在已准备好依赖的项目根目录使用 PowerShell。桌面回归使用项目的 `.venv`，离线运行需要本机已有 Gradle 缓存。最后一项需要先构建 Windows 发行目录。
 
 ```powershell
+.\.venv\Scripts\python.exe tools\prepare_quickjs.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 node --test (Get-ChildItem tests -Filter '*.test.js').FullName
 .\compose-ui\gradlew.bat -p compose-ui --offline desktopRegression
@@ -60,6 +77,13 @@ node --test (Get-ChildItem tests -Filter '*.test.js').FullName
 
 - [内核回归](../tests/test_stability.py) · [已有下载回归](../tests/test_downloader.py) · [功能回归](../tests/test_features.py) · [打包内核](../tests/package_smoke.py)
 - [扩展接管](../tests/capture.test.js) · [选集与链接](../tests/selection.test.js) · [Shorts](../tests/shorts.test.js) · [桌面回归](../compose-ui/src/test/kotlin/WZRegression.kt)
+
+如需复查升级流程，先准备前一版本完整 ZIP、校验文件、对应解压目录及本次构建。在仓库根目录运行下列命令，以本地 v2.1.9 构建为例。
+
+```powershell
+.\.venv\Scripts\python.exe tools\package_windows.py --previous 2.1.9
+.\.venv\Scripts\python.exe tests\package_upgrade.py 2.1.9 3.0.0
+```
 
 ## 验证边界
 

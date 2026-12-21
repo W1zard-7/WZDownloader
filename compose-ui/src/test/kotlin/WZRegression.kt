@@ -145,8 +145,13 @@ fun main(){
             check(capacity.ok && capacity.free>0 && capacity.required==3072L)
             val missing=CoreClient.diskReport(File(custom,"absent").absolutePath,1024L,"v:720",false,false)
             check(!missing.ok)
+            val runtimeSettings=checkNotNull(CoreClient.fetchSettings())
+            check(runtimeSettings.prefer_node)
+            check(CoreClient.saveSettings(runtimeSettings.copy(prefer_node=false))?.prefer_node == false)
+            check(CoreClient.fetchSettings()?.prefer_node == false)
+            check(CoreClient.saveSettings(runtimeSettings)?.prefer_node == true)
             val check=CoreClient.diagnostics()
-            check(check.ok && check.checks.size==8)
+            check(check.ok && check.checks.any { it.title=="QuickJS-NG" && it.state=="ok" })
             val summary=diagnosticText(check.copy(checks=check.checks+listOf(
                 ComponentCheck("cookie","secret","ok"),ComponentCheck("Node.js","https://example.invalid/?token=a","ok"))))
             check(!summary.contains("secret") && !summary.contains("http") && !summary.contains(custom))
@@ -173,8 +178,23 @@ fun main(){
             vm2.checkRelease()
             vm2.checkYtdlpCore()
             until { !vm2.checkingRelease && vm2.ytdlpAction.isEmpty() }
-            check(vm2.release?.version=="2.3.0" && vm2.showYtdlpUpdate && vm2.ytdlpCheck?.version=="2026.12.25")
+            check(vm2.release?.version=="3.3.0" && vm2.showYtdlpUpdate && vm2.ytdlpCheck?.version=="2026.12.25")
             println("QA both update responses ready for one prompt")
+            vm2.requestComponents()
+            until { vm2.componentUpdate.state == "ready" }
+            check(vm2.componentUpdate.total == 4567L && vm2.componentUpdate.components == listOf("桌面程序"))
+            vm2.requestComponents(install = true)
+            until { vm2.componentUpdate.state == "done" }
+            check(vm2.componentUpdate.path.endsWith("WZDownloader.exe"))
+            println("QA incremental preview, explicit confirmation and completion OK")
+            vm2.manageTool("local")
+            until { vm2.toolReport?.msg == "local" }
+            check(vm2.toolReport!!.tools.single().version == "")
+            vm2.manageTool("check")
+            until { vm2.toolReport?.msg == "check" }
+            check(vm2.toolReport!!.tools.single().version == "1.38.0")
+            vm2.toolReport = null
+            println("QA optional tool update status and version check OK")
             event("pause")
             vm2.refreshNow()
             vm2.redownload(link)

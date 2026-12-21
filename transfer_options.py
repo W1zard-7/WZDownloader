@@ -1,13 +1,12 @@
 """Shared queue options for the desktop client and both download engines."""
-import json
 import os
 import re
 import subprocess
 import threading
 import time
-import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+
+from engine.release_update import latest_release as latest_release  # public helper in earlier builds
 
 GROUPS = {
     "视频": "mp4 mkv webm mov avi flv wmv m4v ts mpg mpeg",
@@ -146,23 +145,3 @@ class Bandwidth:
                     self.next = 0
                 return
             time.sleep(max(0, min(.15, due - time.monotonic())))
-
-
-def latest_release(current, proxy):
-    base = "https://github.com/W1zard-7/WZDownloader/releases"
-    api = "https://api.github.com/repos/W1zard-7/WZDownloader/releases/latest"
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy} if proxy else {}))
-    req = urllib.request.Request(api, headers={"Accept": "application/vnd.github+json",
-                                                "User-Agent": f"WZDownloader/{current}"})
-    with op.open(req, timeout=12) as response:
-        data = json.loads(response.read(2 * 1024 * 1024))
-    tag = str(data.get("tag_name") or "")
-    if not re.fullmatch(r"[vV]?\d+\.\d+\.\d+", tag):
-        raise ValueError("无法识别发布版本")
-    ver = tag.lstrip("vV")
-    newer = tuple(map(int, ver.split("."))) > tuple(map(int, current.split(".")))
-    assets = [item.get("browser_download_url", "") for item in data.get("assets", [])]
-    asset = next((u for u in assets if u.startswith(f"{base}/download/{tag}/")
-                  and re.search(r"(?:x64|amd64|win64).*\.zip$", urlsplit(u).path, re.I)), "")
-    return {"ok": True, "updated": newer, "version": ver, "text": str(data.get("body") or "")[:6000],
-            "path": asset, "msg": f"{base}/tag/{tag}"}

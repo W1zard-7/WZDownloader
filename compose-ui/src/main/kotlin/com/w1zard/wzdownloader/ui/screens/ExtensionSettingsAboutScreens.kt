@@ -496,6 +496,8 @@ fun SettingsScreen(
 internal fun UpdateSettings(vm: AppViewModel) {
     val s = vm.settings
     SettingGroupCard(title = "软件与内核更新") {
+        ToolUpdatesRow(vm)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         SettingSwitchRow("启动时检查软件更新", "查询 GitHub Releases，有新版本时显示更新说明。不会自动安装。", s.check_updates) {
             vm.updateSettings({ old -> old.copy(check_updates = it) })
         }
@@ -507,6 +509,14 @@ internal fun UpdateSettings(vm: AppViewModel) {
             vm.updateSettings({ it.copy(check_ytdlp_updates = enabled) })
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        if (vm.appInfo.js_runtime.contains("Node.js")) {
+            SettingSwitchRow(
+                "优先使用本机 Node.js 解析 YouTube",
+                "关闭后优先使用内置 QuickJS-NG。脚本运行失败时自动换用另一种环境重试一次。",
+                s.prefer_node
+            ) { enabled -> vm.updateSettings({ it.copy(prefer_node = enabled) }) }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        }
         val check = vm.ytdlpCheck
         val available = check?.ok == true && check.update_available
         val busy = vm.ytdlpAction.isNotEmpty()
@@ -602,9 +612,9 @@ fun AboutScreen(vm: AppViewModel) {
 
         SettingGroupCard(title = "故障排查") { DiagnosticsRow(vm) }
         SettingGroupCard(title = "软件更新") {
-            SettingRow("GitHub Releases", "检查桌面程序版本，下载后手动解压升级") {
+            SettingRow("GitHub Releases", "支持按组件更新，可保留旧版。也可下载完整包。") {
                 TextButton(onClick = { vm.checkRelease() }, enabled = !vm.checkingRelease) {
-                    Text(if (vm.checkingRelease) "检查中…" else "检查更新")
+                    Text(if (vm.updateHidden) "查看进度" else if (vm.checkingRelease) "检查中…" else "检查更新")
                 }
             }
         }

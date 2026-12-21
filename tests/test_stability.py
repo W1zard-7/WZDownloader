@@ -319,9 +319,9 @@ class Efficiency(Sandbox):
 
     def test_tracker_reload_matches_restart_and_reports_rpc_failure(self):
         path = self.root / "trackers.txt"
-        self.enterContext(patch.object(core, "TRACKERS_FILE", str(path)))
+        self.enterContext(patch("engine.aria_engine.TRACKERS_FILE", str(path)))
         entries = [f"https://test.invalid/{i}" for i in range(95)]
-        self.enterContext(patch.object(core, "DEFAULT_BT_TRACKERS", ()))
+        self.enterContext(patch("engine.aria_engine.DEFAULT_BT_TRACKERS", ()))
         a = self.m.aria2
         a._direct_opener = Mock()
         a._direct_opener.open.return_value.read.return_value = "\n".join(entries).encode()

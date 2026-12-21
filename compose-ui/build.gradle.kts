@@ -1,3 +1,10 @@
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+
+import org.jetbrains.compose.desktop.application.internal.RuntimeCompressionLevel
+import org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
@@ -10,20 +17,85 @@ plugins {
 group = "com.w1zard"
 version = "3.0.0"
 
+// JDK 21 constant-string sharing reduces both the installed image and its ZIP.
+// This Compose 1.13 task property is internal. Recheck it when upgrading Compose/JDK.
+tasks.withType<AbstractJLinkTask>().configureEach {
+    compressionLevel.set(RuntimeCompressionLevel.CONSTANT_STRING_SHARING)
+}
+
 // Compose may otherwise reuse the previous application image after a core-only update.
 tasks.matching { it.name == "createDistributableImpl" }.configureEach {
     inputs.file(layout.projectDirectory.file("../compose-resources/common/wzcore.exe"))
         .withPropertyName("wzCoreExecutable")
+    inputs.file(layout.projectDirectory.file("../compose-resources/common/media/ffmpeg.exe"))
+        .withPropertyName("wzMediaExecutable")
+    inputs.dir(layout.projectDirectory.dir("../compose-resources/common/bin"))
+        .withPropertyName("wzTools")
 }
 
 kotlin {
     jvmToolchain(21)
 }
 
+// Compile against the full API but ship only extended icons referenced by compiled code.
+val iconCatalog by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+}
+
+abstract class CollectIcons : DefaultTask() {
+    @get:Classpath abstract val catalog: ConfigurableFileCollection
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val compiled: ConfigurableFileCollection
+    @get:OutputFile abstract val output: RegularFileProperty
+
+    @TaskAction fun collect() {
+        val jar = output.get().asFile
+        jar.parentFile.mkdirs()
+        val references = Regex("androidx/compose/material/icons/[A-Za-z0-9_$/]+")
+        ZipFile(catalog.singleFile).use { source ->
+            val required = linkedSetOf<String>()
+            val pending = ArrayDeque<String>()
+            fun scan(bytes: ByteArray) {
+                for (ref in references.findAll(bytes.toString(Charsets.ISO_8859_1))) {
+                    val name = ref.value + ".class"
+                    if (source.getEntry(name) != null && required.add(name)) pending.addLast(name)
+                }
+            }
+            compiled.asFileTree.matching { include("**/*.class") }.forEach { scan(it.readBytes()) }
+            while (pending.isNotEmpty()) {
+                val entry = source.getEntry(pending.removeFirst())
+                source.getInputStream(entry).use { scan(it.readBytes()) }
+            }
+            check(required.isNotEmpty()) { "No extended icon classes found" }
+            ZipOutputStream(jar.outputStream().buffered()).use { out ->
+                for (entry in source.entries().asSequence()) {
+                    if (entry.isDirectory || (entry.name !in required && !entry.name.startsWith("META-INF/"))) continue
+                    out.putNextEntry(ZipEntry(entry.name).apply { time = 0L })
+                    source.getInputStream(entry).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+            }
+            logger.lifecycle("WZ packaged " + required.size + " extended icons")
+        }
+    }
+}
+
+val collectIcons by tasks.registering(CollectIcons::class) {
+    catalog.from(iconCatalog)
+    compiled.from(tasks.named("compileKotlin"))
+    output.set(layout.buildDirectory.file("icons/wz-icons.jar"))
+}
+
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation("org.jetbrains.compose.material3:material3:1.13.0")
-    implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
+    val icons = "org.jetbrains.compose.material:material-icons-extended-desktop:1.7.3"
+    implementation("org.jetbrains.compose.material:material-icons-core:1.7.3")
+    compileOnly(icons)
+    iconCatalog(icons)
+    runtimeOnly(files(collectIcons))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.1")
@@ -47,11 +119,9 @@ compose.desktop {
             modules(
                 "java.desktop",
                 "java.instrument",
-                "java.management",
-                "java.naming",
+                "java.logging",
                 "java.net.http",
                 "java.prefs",
-                "java.sql",
                 "jdk.crypto.ec",
                 "jdk.unsupported"
             )
