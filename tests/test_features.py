@@ -414,6 +414,14 @@ class Features(unittest.TestCase):
         self.assertFalse(a.exists())
         self.assertTrue(b.exists() and c.exists())
 
+    def test_release_zip_is_enqueued_as_one_direct_download(self):
+        link = "https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.1/WZDownloader_v3.0.1_Windows_x64.zip"
+        with patch.object(self.mgr, "add_aria2_task", return_value=("1", "desktop", "ZIP")) as submit:
+            result = self.mgr.smart_submit(link)
+        self.assertEqual(result["mode"], "direct_started")
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args.args[0]["url"], link)
+
     @patch("engine.release_update.urllib.request.build_opener")
     def test_version_and_download_origin(self, op):
         link = "https://github.com/W1zard-7/WZDownloader/releases/download/v2.10.0/WZDownloader_x64.zip"

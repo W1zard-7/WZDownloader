@@ -243,14 +243,6 @@ def serve(mgr, port, using_override):
                     self._send_json({"ok": True, "msg": msg})
                 except Exception as e:
                     self._send_json({"ok": False, "error": clean_error(e)})
-            elif self.path in ("/api/components", "/api/tools"):
-                if self.headers.get("Origin") or not isinstance(payload, dict):
-                    self._send_json({"ok": False, "error": "仅桌面客户端可操作组件更新。"}, 403)
-                    return
-                if self.path == "/api/tools":
-                    self._send_json(mgr.updates.tools.action(payload.get("action"), payload.get("key")))
-                else:
-                    self._send_json(mgr.updates.action(payload.get("action"), payload.get("version")))
             elif self.path == "/api/release":
                 try:
                     self._send_json(latest_release(APP_VERSION, mgr.pick_proxy("https://api.github.com")))

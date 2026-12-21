@@ -10,34 +10,23 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from engine.tool_store import TOOLS, running
-
 FFMPEG_SHA256 = "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec"
-QJS_VERSION = TOOLS["quickjs"][2]
+QJS_VERSION = "0.18.0"
 QJS_SHA256 = "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7"
 RUNTIME_NAMES = {"quickjs": "QuickJS-NG", "node": "Node.js", "deno": "Deno"}
-
-
-def packaged_tool(key):
-    executable = Path(sys.executable)
-    # Standalone builds in dist/ have no app/resources parent.
-    if executable.parent.name.lower() == "resources" and executable.parent.parent.name.lower() == "app":
-        return running(executable.parents[2], key)
-    filename, _, version = TOOLS[key]
-    return executable.parent / filename.removeprefix("app/resources/"), version, None
 
 
 def ffmpeg_path():
     if getattr(sys, "frozen", False):
         # Full-size binary next to the packaged core. Avoid extracting it on every launch.
-        return str(packaged_tool("media")[0])
+        return str(Path(sys.executable).parent / "media" / "ffmpeg.exe")
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 def quickjs_path():
     if getattr(sys, "frozen", False):
-        return packaged_tool("quickjs")[0]
+        return Path(sys.executable).parent / "bin" / "quickjs" / "qjs.exe"
     return Path(__file__).resolve().parent / "bin" / "quickjs" / "qjs.exe"
 
 
@@ -56,13 +45,9 @@ def _node_candidates():
 def _probe(name, path, size, mtime):
     """Cache by actual file state so replacing a runtime invalidates the result."""
     if name == "quickjs":
-        expected, digest = QJS_VERSION, QJS_SHA256
-        if getattr(sys, "frozen", False):
-            allowed_path, expected, override = packaged_tool("quickjs")
-            if path != allowed_path:
-                return ""
-            digest = override or digest
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        if getattr(sys, "frozen", False) and path != quickjs_path():
+            return ""
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != QJS_SHA256:
             return ""
     env = {k: v for k, v in os.environ.items() if k.upper() not in ("NODE_OPTIONS", "NODE_PATH")}
     try:
@@ -77,7 +62,7 @@ def _probe(name, path, size, mtime):
     if not match:
         return ""
     version = match[1]
-    if name == "quickjs" and version != expected:
+    if name == "quickjs" and version != QJS_VERSION:
         return ""
     if name == "node" and int(version.split(".")[0]) < 22:
         return ""

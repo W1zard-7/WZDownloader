@@ -15,7 +15,7 @@ plugins {
 }
 
 group = "com.w1zard"
-version = "3.0.0"
+version = "3.0.1"
 
 // JDK 21 constant-string sharing reduces both the installed image and its ZIP.
 // This Compose 1.13 task property is internal. Recheck it when upgrading Compose/JDK.

@@ -36,16 +36,9 @@ def ydl(url,opts,action):
 m.run_ydl=ydl
 def release(version, proxy):
     time.sleep(.08)
-    return dict(ok=True, updated=True, version="3.3.0", text="test", incremental=True)
+    return dict(ok=True, updated=True, version="3.3.0", text="test",
+                path="https://github.com/W1zard-7/WZDownloader/releases/download/v3.3.0/WZDownloader_v3.3.0_Windows_x64.zip")
 c.api_server.latest_release=release
-def update(action, version):
-    assert version == "3.3.0"
-    state = {"plan":"ready", "install":"preparing", "status":"done", "cancel":"cancelled"}[action]
-    return dict(ok=True, state=state, components=["桌面程序"], total=4567, version=version,
-                msg="test", path=str(custom/"WZDownloader.exe"))
-m.updates.action=update
-m.updates.tools.action=lambda action,key:dict(ok=True, msg=action, tools=[dict(
-    key="aria2",title="aria2",current="1.37.0",version="1.38.0" if action=="check" else "",size=20000)])
 def check_core():
     time.sleep(.25)
     return dict(ok=True, update_available=True, version="2026.12.25")

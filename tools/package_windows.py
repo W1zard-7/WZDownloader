@@ -1,5 +1,4 @@
 """Build and check standard Windows ZIPs from the current Compose image."""
-import argparse
 import hashlib
 from importlib.metadata import distribution
 import json
@@ -14,8 +13,6 @@ from PyInstaller.archive.readers import CArchiveReader
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runtime_components import FFMPEG_SHA256, QJS_SHA256  # noqa: E402
-from engine import tool_store
-from engine import release_files as release  # noqa: E402
 
 DIST = ROOT / "dist"
 BASE = ROOT / "compose-ui/build/compose/binaries/main/app/WZDownloader"
@@ -101,49 +98,9 @@ def build_zip(target, paths):
     print(f"{target.name}  {target.stat().st_size:,} bytes  SHA256 {sha}", flush=True)
 
 
-def build_components(folder, version, desktop):
-    folder.mkdir()
-    groups = {}
-    for key in release.LABELS:
-        files = {n: p for n, p in desktop.items() if release.component(n) == key}
-        part = folder / release.archive_name(version, key)
-        build_zip(part, files)
-        groups[key] = {
-            "size": part.stat().st_size, "sha256": checksum(part),
-            "files": {n: {"size": p.stat().st_size, "sha256": checksum(p)} for n, p in files.items()},
-        }
-        if key in tool_store.TOOLS:
-            groups[key]["standalone"] = tool_store.metadata(key)
-            require(tool_store.compatible(key, groups[key]), f"Unexpected tool contents: {key}")
-    manifest = {"version": version, "schema": 1, "platform": release.PLATFORM, "components": groups}
-    index = folder / release.index_name(version)
-    index.write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding="utf-8", newline="\n")
-    release.parse_index(index.read_bytes(), version)
-    index.with_suffix(".sha256").write_text(f"{checksum(index)}  {index.name}\n", "ascii")
-    return index, groups
-
-
-def build_patch(folder, version, previous, desktop, index, groups):
-    require(release.VERSION.fullmatch(previous) and tuple(map(int, previous.split("."))) <
-            tuple(map(int, version.split("."))), "Invalid previous version")
-    base = DIST / f"WZDownloader_v{previous}"
-    cfg = (base / "app/WZDownloader.cfg").read_text("utf-8").splitlines()
-    require(f"java-options=-Djpackage.app-version={previous}" in cfg, "Unexpected base version")
-    metadata = folder / "base.txt"
-    metadata.write_text(previous, encoding="ascii")
-    files = {"WZUpgrade.exe": desktop[release.CORE], index.name: index, "base.txt": metadata}
-    for group in groups.values():
-        for name, info in group["files"].items():
-            if name != release.CORE and not release.matches(base, name, info):
-                files["files/" + name] = desktop[name]
-    build_zip(folder / f"WZDownloader_v{previous}_to_v{version}_Update.zip", files)
-    metadata.unlink()
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--previous", help="Also build an offline patch from dist/WZDownloader_vVERSION")
-    args = parser.parse_args()
+    if len(sys.argv) != 1:
+        raise SystemExit("Usage: python tools/package_windows.py")
     version = json.loads((EXT / "manifest.json").read_text("utf-8"))["version"]
     require(re.fullmatch(r"\d+\.\d+\.\d+", version), "Invalid application version")
     desktop, extension = entries(BASE), entries(EXT)
@@ -162,14 +119,6 @@ def main():
         build_zip(tmp / f"WZDownloader_Pro_v{version}.zip", extension)
         build_zip(tmp / f"WZDownloader_v{version}_Windows_x64.zip",
                   {"WZDownloader/" + name: path for name, path in desktop.items()})
-        parts = tmp / "components"
-        index, groups = build_components(parts, version, desktop)
-        if args.previous:
-            build_patch(tmp, version, args.previous, desktop, index, groups)
-        component_dir = DIST / "components" / f"v{version}"
-        component_dir.mkdir(parents=True, exist_ok=True)
-        for artifact in sorted(parts.iterdir()):
-            artifact.replace(component_dir / artifact.name)
         for artifact in sorted(tmp.iterdir()):
             if artifact.is_file():
                 artifact.replace(DIST / artifact.name)

@@ -9,12 +9,6 @@ import uuid
 import zipimport
 
 import history_extras
-# The offline update package reuses this executable as its installer and new core.
-# Keep it outside daemon startup so it never migrates data, loads overrides or starts workers.
-if __name__ == "__main__" and getattr(sys, "frozen", False) and os.path.basename(sys.executable).lower() == "wzupgrade.exe":
-    from engine.offline_update import main as run_upgrade
-    raise SystemExit(run_upgrade())
-
 from core_update import UPDATE_LOCK, check_update, stage_update, version_tuple
 from engine.aria_engine import Aria2Engine
 from engine.browser import export_extension_files
@@ -26,7 +20,6 @@ from engine.config import (APP_VERSION as APP_VERSION, ARIA2C as ARIA2C, BASE_DI
 from engine.history import do_delete_history as do_delete_history
 from engine.links import ACTIVE, _extract_clip_candidate, clean_error, is_domestic, is_proxy_error, proxy_alive, system_proxy
 from engine.queue import TaskQueue
-from engine.release_update import ComponentUpdates
 from engine.resolver import MediaResolver
 from media_lists import SelectionStore
 from runtime_components import js_runtimes
@@ -148,7 +141,6 @@ class Manager(TaskQueue, TransferWorker, MediaResolver):
         self._last_notify_ts = 0.0
         self._dy_proc = None
         self._dy_port = None
-        self.updates = ComponentUpdates(APP_VERSION, self.pick_proxy)
         self.aria2 = Aria2Engine(self)
         self.bandwidth = Bandwidth(self)
         self.selections = SelectionStore(self, DATA_DIR)
@@ -281,7 +273,6 @@ class Manager(TaskQueue, TransferWorker, MediaResolver):
                 if t["status"] in ACTIVE and not t.get("flag"):
                     t["flag"] = "pause"
             self._save_tasks()
-        self.updates.shutdown()
 
     def monitor_transfers(self):
         last_save = 0.0

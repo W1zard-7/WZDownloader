@@ -59,7 +59,7 @@ fun ExtensionScreen(vm: AppViewModel) {
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("WZ下载器 Pro · 独立浏览器扩展 (Manifest V3 · v3.0.0)", style = MaterialTheme.typography.titleMedium)
+                        Text("WZ下载器 Pro · 独立浏览器扩展 (Manifest V3 · v3.0.1)", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "支持 Edge / Chrome / 360 / 夸克 等 Chromium 内核浏览器 · 与桌面端实时同步 Material 3 主题色",
                             style = MaterialTheme.typography.bodySmall,
@@ -496,14 +496,12 @@ fun SettingsScreen(
 internal fun UpdateSettings(vm: AppViewModel) {
     val s = vm.settings
     SettingGroupCard(title = "软件与内核更新") {
-        ToolUpdatesRow(vm)
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         SettingSwitchRow("启动时检查软件更新", "查询 GitHub Releases，有新版本时显示更新说明。不会自动安装。", s.check_updates) {
             vm.updateSettings({ old -> old.copy(check_updates = it) })
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         SettingSwitchRow(
-            "启动时检查解析内核更新", "每次启动时检查一次 yt-dlp 版本，发现新版后提醒，确认后才下载。",
+            "启动时检查解析内核更新", "每次启动检查 yt-dlp，确认后单独更新解析内核和配套 EJS。",
             s.check_ytdlp_updates
         ) { enabled ->
             vm.updateSettings({ it.copy(check_ytdlp_updates = enabled) })
@@ -612,9 +610,9 @@ fun AboutScreen(vm: AppViewModel) {
 
         SettingGroupCard(title = "故障排查") { DiagnosticsRow(vm) }
         SettingGroupCard(title = "软件更新") {
-            SettingRow("GitHub Releases", "支持按组件更新，可保留旧版。也可下载完整包。") {
+            SettingRow("GitHub Releases", "下载新版完整包，解压到新目录后运行。FFmpeg、aria2 和 QuickJS-NG 随软件更新。") {
                 TextButton(onClick = { vm.checkRelease() }, enabled = !vm.checkingRelease) {
-                    Text(if (vm.updateHidden) "查看进度" else if (vm.checkingRelease) "检查中…" else "检查更新")
+                    Text(if (vm.checkingRelease) "检查中…" else "检查更新")
                 }
             }
         }

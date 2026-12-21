@@ -179,22 +179,8 @@ fun main(){
             vm2.checkYtdlpCore()
             until { !vm2.checkingRelease && vm2.ytdlpAction.isEmpty() }
             check(vm2.release?.version=="3.3.0" && vm2.showYtdlpUpdate && vm2.ytdlpCheck?.version=="2026.12.25")
-            println("QA both update responses ready for one prompt")
-            vm2.requestComponents()
-            until { vm2.componentUpdate.state == "ready" }
-            check(vm2.componentUpdate.total == 4567L && vm2.componentUpdate.components == listOf("桌面程序"))
-            vm2.requestComponents(install = true)
-            until { vm2.componentUpdate.state == "done" }
-            check(vm2.componentUpdate.path.endsWith("WZDownloader.exe"))
-            println("QA incremental preview, explicit confirmation and completion OK")
-            vm2.manageTool("local")
-            until { vm2.toolReport?.msg == "local" }
-            check(vm2.toolReport!!.tools.single().version == "")
-            vm2.manageTool("check")
-            until { vm2.toolReport?.msg == "check" }
-            check(vm2.toolReport!!.tools.single().version == "1.38.0")
-            vm2.toolReport = null
-            println("QA optional tool update status and version check OK")
+            check(vm2.release!!.path.endsWith("/WZDownloader_v3.3.0_Windows_x64.zip"))
+            println("QA full-package and separate yt-dlp update prompts OK")
             event("pause")
             vm2.refreshNow()
             vm2.redownload(link)

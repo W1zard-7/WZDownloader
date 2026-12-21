@@ -88,97 +88,11 @@ internal fun DuplicatePrompt(vm: AppViewModel, item: ExistingDownload) {
 }
 
 @Composable
-internal fun ToolUpdatesRow(vm: AppViewModel) {
-    SettingRow("独立工具更新", "分别更新 aria2、QuickJS-NG 和完整 FFmpeg，可恢复随包版本。") {
-        TextButton(onClick = { vm.manageTool("local") }, enabled = vm.backendReady) { Text("管理工具") }
-    }
-    val report = vm.toolReport ?: return
-    val busy = vm.toolAction.isNotBlank()
-    AlertDialog(
-        onDismissRequest = { if (!busy) vm.toolReport = null },
-        title = { Text("独立工具更新") },
-        text = {
-            Column(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(when (vm.toolAction) {
-                    "check" -> "正在检查兼容版本…"
-                    "install" -> "正在下载并校验工具…"
-                    "restore" -> "正在恢复随包版本…"
-                    "local" -> "正在读取本机工具…"
-                    else -> report.msg
-                }, color = if (!busy && !report.ok) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                report.tools.forEach { tool ->
-                    HorizontalDivider()
-                    Text(tool.title + "  " + tool.current + if (tool.restore) "（独立版）" else "（随包版）",
-                         fontWeight = FontWeight.Medium)
-                    if (tool.version.isNotBlank() || tool.restore) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (tool.version.isNotBlank()) {
-                                FilledTonalButton(enabled = !busy, onClick = { vm.manageTool("install", tool.key) }) {
-                                    Text("更新至 " + tool.version + " · " + formatBytes(tool.size))
-                                }
-                            }
-                            if (tool.restore) TextButton(enabled = !busy, onClick = { vm.manageTool("restore", tool.key) }) {
-                                Text("恢复随包版")
-                            }
-                        }
-                    }
-                }
-                Text("仅显示与当前内核兼容的工具。更改将在重启后生效，正在进行的下载不受影响。",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = {
-            if (busy) TextButton(onClick = { vm.manageTool("cancel") }) { Text("取消") }
-            else Button(onClick = { vm.manageTool("check") }) { Text("检查更新") }
-        },
-        dismissButton = { TextButton(enabled = !busy, onClick = { vm.toolReport = null }) { Text("关闭") } }
-    )
-}
-
-@Composable
-private fun ComponentUpdatePanel(vm: AppViewModel) {
-    val status = vm.componentUpdate
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (status.msg.isNotEmpty()) Text(
-            status.msg, style = MaterialTheme.typography.bodyMedium,
-            color = if (status.state == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-        )
-        if (status.state in setOf("ready", "preparing")) {
-            Text("需要下载 " + formatBytes(status.total) + " · " + status.components.joinToString("、"),
-                style = MaterialTheme.typography.bodySmall)
-        }
-        when (status.state) {
-            "checking", "preparing" -> {
-                if (status.total > 0) {
-                    LinearProgressIndicator(
-                        progress = { (status.received.toFloat() / status.total).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else LinearProgressIndicator(Modifier.fillMaxWidth())
-                TextButton(onClick = vm::cancelComponentUpdate) { Text("取消更新") }
-            }
-            "ready" -> Button(onClick = { vm.requestComponents(install = true) }) { Text("下载并生成新版") }
-            "done" -> Button(onClick = {
-                vm.historyAction("open_folder", path = status.path)
-                vm.release = null
-            }) { Text("定位新版程序") }
-            else -> Button(onClick = { vm.requestComponents() }) { Text("检查增量更新") }
-        }
-    }
-}
-
-@Composable
 internal fun UpdatePrompt(vm: AppViewModel) {
     val app = vm.release
     val core = vm.ytdlpCheck?.takeIf { vm.showYtdlpUpdate }
-    if (vm.updateHidden || app == null && core == null || vm.checkingRelease || vm.ytdlpAction == "检查中…") return
+    if ((app == null && core == null) || vm.checkingRelease || vm.ytdlpAction == "检查中…") return
     fun close() {
-        if (vm.componentUpdate.busy) {
-            vm.updateHidden = true
-            return
-        }
         vm.release = null
         vm.showYtdlpUpdate = false
     }
@@ -191,8 +105,7 @@ internal fun UpdatePrompt(vm: AppViewModel) {
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(update.text.ifBlank { "可在发布页查看更新内容。" },
                         Modifier.heightIn(max = 150.dp).verticalScroll(rememberScrollState()))
-                    if (update.incremental) ComponentUpdatePanel(vm)
-                    if (!vm.componentUpdate.busy && vm.componentUpdate.state != "done") FilledTonalButton(onClick = {
+                    FilledTonalButton(onClick = {
                         vm.release = null
                         vm.scope.launch {
                             if (update.path.isBlank()) CoreClient.openUrl(update.msg)
@@ -216,7 +129,7 @@ internal fun UpdatePrompt(vm: AppViewModel) {
                 }
             }
         }, confirmButton = { TextButton(onClick = ::close) {
-            Text(if (vm.componentUpdate.busy) "后台继续" else "关闭")
+            Text("关闭")
         } })
 }
 

@@ -1,8 +1,10 @@
 # WZ下载器 v3.0.0
 
+> 本页记录 v3.0.0 当时的实现。自 [v3.0.1](RELEASE_NOTES_v3.0.1.md) 起，软件升级使用完整包，yt-dlp 与 EJS 仍支持独立更新。旧版组件包已停止分发。
+
 Windows 10 / 11 x64 · 免安装版 · 2026 年 12 月 21 日更新
 
-**[下载 Windows x64 完整包](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)** · [演示视频](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Demo.mp4) · [校验文件](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/SHA256SUMS.txt)
+**[下载 Windows x64 完整包](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)** · [演示视频](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/docs/assets/demo.mp4) · [文件校验值](https://github.com/W1zard-7/WZDownloader/releases/tag/v3.0.0)
 
 **已下载过 v3.0.0 的用户请手动换包。** 这次沿用 v3.0.0 版本号，旧版不会提示更新。新版完整包从约 201 MiB 减至约 127 MiB，保留完整 FFmpeg。打开「设置 → 软件与内核更新」能看到「管理工具」，即可确认已换成新版。
 
@@ -51,7 +53,7 @@ Windows 10 / 11 x64 · 免安装版 · 2026 年 12 月 21 日更新
 
 ## 下载文件说明
 
-完整包已包含浏览器扩展和运行环境。只需扩展时可选 WZDownloader_Pro_v3.0.0.zip，油猴脚本用户可选 wzdownloader.user.js。以 WZ-v3.0.0- 开头的文件供更新程序使用，无需逐个下载。
+完整包已包含浏览器扩展和运行环境。只需扩展时可选 WZDownloader_Pro_v3.0.0.zip，油猴脚本用户可选 wzdownloader.user.js。
 
 ## 使用提示
 

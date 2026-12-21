@@ -1,18 +1,20 @@
 # WZDownloader v3.0.0 架构与打包
 
+> 本页记录 v3.0.0 当时的实现。自 [v3.0.1](RELEASE_NOTES_v3.0.1.md) 起，软件升级使用完整包，yt-dlp 与 EJS 仍支持独立更新。旧版组件包已停止分发。
+
 ## 服务边界
 
 桌面层沿用 Kotlin、Compose Desktop 和 Java 21。浏览器扩展和桌面程序使用同一套本机 HTTP 接口。程序仍由桌面进程管理一个 Python 下载内核，按任务需要调用 aria2、FFmpeg 和脚本运行环境。此次拆分没有增加常驻服务。
 
 | 职责 | 主要文件 |
 | --- | --- |
-| 进程启动、旧数据迁移、共享状态、进程退出 | [core_daemon.py](../core_daemon.py)、[config.py](../engine/config.py) |
-| 本地接口、浏览器安装、剪贴板 | [api_server.py](../engine/api_server.py)、[browser.py](../engine/browser.py)、[clipboard.py](../engine/clipboard.py) |
-| 链接归类、预览和站点适配 | [links.py](../engine/links.py)、[resolver.py](../engine/resolver.py)、[douyin.py](../engine/douyin.py)、[social.py](../engine/social.py) |
-| 队列、批量导入、任务执行和历史写入 | [queue.py](../engine/queue.py)、[worker.py](../engine/worker.py)、[history.py](../engine/history.py) |
-| 媒体、文件直链和 BT | [media_transfer.py](../engine/media_transfer.py)、[aria_engine.py](../engine/aria_engine.py)、[aria_transfer.py](../engine/aria_transfer.py) |
-| 工具选择和单独更新 | [runtime_components.py](../runtime_components.py)、[tool_store.py](../engine/tool_store.py)、[core_update.py](../core_update.py) |
-| 整版更新、校验和离线升级 | [release_update.py](../engine/release_update.py)、[release_files.py](../engine/release_files.py)、[offline_update.py](../engine/offline_update.py) |
+| 进程启动、旧数据迁移、共享状态、进程退出 | [core_daemon.py](../core_daemon.py)、[config.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/config.py) |
+| 本地接口、浏览器安装、剪贴板 | [api_server.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/api_server.py)、[browser.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/browser.py)、[clipboard.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/clipboard.py) |
+| 链接归类、预览和站点适配 | [links.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/links.py)、[resolver.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/resolver.py)、[douyin.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/douyin.py)、[social.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/social.py) |
+| 队列、批量导入、任务执行和历史写入 | [queue.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/queue.py)、[worker.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/worker.py)、[history.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/history.py) |
+| 媒体、文件直链和 BT | [media_transfer.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/media_transfer.py)、[aria_engine.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/aria_engine.py)、[aria_transfer.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/aria_transfer.py) |
+| 工具选择和单独更新 | [runtime_components.py](../runtime_components.py)、[tool_store.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/tool_store.py)、[core_update.py](../core_update.py) |
+| 整版更新、校验和离线升级 | [release_update.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/release_update.py)、[release_files.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/release_files.py)、[offline_update.py](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/offline_update.py) |
 
 Manager 通过组合多个职能类保留现有方法，统一持有任务、锁、设置和历史记录。队列按原顺序调度，下载完成后由工作线程统一校验、发布文件并保存历史。各模块共享这一份状态，避免分别启动新的队列或下载进程。更换 yt-dlp 与 EJS 的加载顺序时，需要先选定可用版本，再导入依赖它们的传输和接口模块。
 
@@ -43,5 +45,5 @@ Manager 通过组合多个职能类保留现有方法，统一持有任务、锁
 
 - 面向用户的 Windows 完整包、独立扩展包、可选离线增量包及各自的校验文件位于 dist。
 - 发布增量更新时，将 dist/components/v3.0.0 下的 WZ-v3.0.0-components.json 和七个组件 ZIP 与完整包放在同一个 v3.0.0 正式 Release 中。各 ZIP 保持原文件名，无需用户手工解压组件包。
-- 发布后续版本前，核对 [工具版本表](../engine/tool_store.py)、FFmpeg 和 QuickJS-NG 的构建摘要与实际二进制。仅在独立工具兼容现有调用方式且完成验证时，才沿用相同的接口版本。
+- 发布后续版本前，核对 [工具版本表](https://github.com/W1zard-7/WZDownloader/blob/v3.0.0/engine/tool_store.py)、FFmpeg 和 QuickJS-NG 的构建摘要与实际二进制。仅在独立工具兼容现有调用方式且完成验证时，才沿用相同的接口版本。
 - 完整包升级和增量升级都会保留原目录。两套程序共享用户设置和下载历史，请先退出旧版再启动新版。

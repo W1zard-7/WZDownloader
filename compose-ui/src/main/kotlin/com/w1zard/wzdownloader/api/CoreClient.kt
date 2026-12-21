@@ -230,22 +230,6 @@ object CoreClient {
         json.decodeFromString<GenericResp>(postRaw("/api/selection", body.toString(), 25))
     }.getOrElse { GenericResp(error = it.message ?: "提交失败") }
 
-    suspend fun toolAction(action: String, key: String = ""): ToolReport = runCatching {
-        val body = buildJsonObject {
-            put("action", JsonPrimitive(action))
-            put("key", JsonPrimitive(key))
-        }
-        json.decodeFromString<ToolReport>(postRaw("/api/tools", body.toString(), if (action == "install") 900 else 45))
-    }.getOrElse { ToolReport(msg = "无法连接工具更新服务，请稍后重试。") }
-
-    suspend fun updateComponents(action: String, version: String): ComponentUpdate = runCatching {
-        val body = buildJsonObject {
-            put("action", JsonPrimitive(action))
-            put("version", JsonPrimitive(version))
-        }
-        json.decodeFromString<ComponentUpdate>(postRaw("/api/components", body.toString(), 6))
-    }.getOrElse { ComponentUpdate(error = "暂时无法读取更新进度，请在关于页重新检查。") }
-
     suspend fun checkRelease(): GenericResp = runCatching {
         json.decodeFromString<GenericResp>(postRaw("/api/release", "{}", 18))
     }.getOrElse { GenericResp(error = it.message ?: "检查失败") }

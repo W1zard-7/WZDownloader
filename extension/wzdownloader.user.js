@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WZ下载器 - 网页悬浮一键下载 (抖音无水印 / B站 / YouTube)
 // @namespace    https://github.com/W1zard-7/WZDownloader
-// @version      3.0.0
+// @version      3.0.1
 // @description  在抖音、B站、YouTube等视频网页右下角显示「下载此视频」悬浮按钮，支持画质选择、无水印直链下载及发送至桌面端合并4K。安装于微软商店版篡改猴/脚本猫后可关闭Edge开发人员模式，彻底告别“关闭开发人员模式下的扩展”弹窗！
 // @author       W1zard
 // @match        *://*.douyin.com/*

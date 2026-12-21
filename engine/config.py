@@ -2,15 +2,16 @@
 import os
 import shutil
 import sys
+from pathlib import Path
 
-from runtime_components import ffmpeg_path, packaged_tool
+from runtime_components import ffmpeg_path
 from transfer_options import NEW_SETTINGS
 
 
 APP_NAME = "WZDownloader"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 API_PROTOCOL = 2
-APP_UPDATED = "2026-12-21"
+APP_UPDATED = "2026-12-22"
 APP_AUTHOR = "W1zard"
 APP_AUTHOR_URL = "https://github.com/W1zard-7"
 APP_REPO_URL = "https://github.com/W1zard-7/WZDownloader"
@@ -31,8 +32,7 @@ DHT_FILE = os.path.join(DATA_DIR, "dht.dat")
 FFMPEG = ffmpeg_path()
 ARIA2C = os.path.join(BASE_DIR, "bin", "aria2c.exe")
 if getattr(sys, "frozen", False):
-    ARIA2C = str(packaged_tool("aria2")[0])
-    packaged_tool("quickjs")  # Freeze all three tool selections at startup.
+    ARIA2C = str(Path(sys.executable).parent / "bin" / "aria2c.exe")
 elif not os.path.isfile(ARIA2C):
     ARIA2C = shutil.which("aria2c") or ARIA2C
 

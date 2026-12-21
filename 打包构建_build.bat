@@ -20,7 +20,7 @@ call gradlew.bat createDistributable || exit /b 1
 cd ..
 echo.
 echo [3/3] 正在校验组件并生成 Windows 免安装包和浏览器扩展...
-"%PY%" tools\package_windows.py %* || exit /b 1
+"%PY%" tools\package_windows.py || exit /b 1
 echo.
 echo 打包完成！压缩包和校验文件位于 dist 目录。
 pause

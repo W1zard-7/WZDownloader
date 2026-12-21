@@ -2,34 +2,51 @@
 
 <img src="docs/assets/app-icon.png" alt="WZ 下载器" width="80" height="80" />
 
-# WZDownloader · WZ 下载器 v3.0.0
+# WZDownloader · WZ 下载器 v3.0.1
 
 Windows 多媒体与文件下载器，支持 4K 视频、播放列表、直链和 BT 选文件。
 
-**[下载 Windows x64 免安装版 · 126.55 MiB](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)**　·　[更新说明](docs/RELEASE_NOTES_v3.0.0.md)　·　[全部下载文件](https://github.com/W1zard-7/WZDownloader/releases/tag/v3.0.0)
+**[下载 Windows x64 免安装版 · 126.48 MiB](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.1/WZDownloader_v3.0.1_Windows_x64.zip)**　·　[更新说明](docs/RELEASE_NOTES_v3.0.1.md)　·　[全部下载文件](https://github.com/W1zard-7/WZDownloader/releases/tag/v3.0.1)
 
 [![Release](https://img.shields.io/github/v/release/W1zard-7/WZDownloader?color=636BBD&style=flat-square&label=Release)](https://github.com/W1zard-7/WZDownloader/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square)](https://github.com/W1zard-7/WZDownloader/releases)
 [![Stack](https://img.shields.io/badge/Kotlin-Compose%20Desktop-7F52FF?style=flat-square)](https://www.jetbrains.com/compose-multiplatform/)
 [![License](https://img.shields.io/badge/License-MIT-1F8E5A?style=flat-square)](LICENSE)
 
-<a href="https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Demo.mp4"><img src="docs/assets/demo.gif" width="864" alt="WZ 下载器 v3.0.0 演示，选择 4K 画质、查看队列、搜索记录、切换主题并管理独立工具" /></a>
+<a href="https://raw.githubusercontent.com/W1zard-7/WZDownloader/v3.0.1/docs/assets/demo.mp4"><img src="docs/assets/demo.gif" width="864" alt="WZ 下载器 v3.0.1 演示，选择 4K 画质、查看队列、搜索记录、切换主题并运行一键自检" /></a>
 
-[查看高清演示 · 22 秒](docs/assets/demo.mp4)　·　[下载 MP4](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Demo.mp4)　·　[界面截图](#界面截图)　·　[本地构建](#本地构建)
+[查看高清演示 · 22 秒](docs/assets/demo.mp4)　·　[下载 MP4](https://raw.githubusercontent.com/W1zard-7/WZDownloader/v3.0.1/docs/assets/demo.mp4)　·　[界面截图](#界面截图)　·　[本地构建](#本地构建)
 
 </div>
 
-> **如果你已下载过 v3.0.0，请手动换包。** 12 月 21 日更新的优化版沿用原版本号，旧版不会弹出升级提醒。新版「设置 → 软件与内核更新」里有「管理工具」按钮。
-
 ## 安装与升级
 
-1. 下载 [Windows 完整包](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_v3.0.0_Windows_x64.zip)。程序自带 Java、下载内核、浏览器扩展与完整 FFmpeg，无需另装 Python 或 Node.js。可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/SHA256SUMS.txt) 核对文件。
-2. 如果正在使用旧版，请先暂停任务，从系统托盘退出。将 ZIP **完整解压到新目录**，保留 `app` 和 `runtime` 文件夹，双击 `WZDownloader.exe`。现有设置、下载记录与未完成任务会沿用。
-3. 使用浏览器扩展时请重新加载扩展并刷新网页。如有旧快捷方式，请更新启动路径。开机静默启动和浏览器自动接管默认关闭，需要时可在设置里开启。
+1. 下载 [Windows 完整包](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.1/WZDownloader_v3.0.1_Windows_x64.zip)。只需这一个 ZIP，里面已包含 Java、下载内核、浏览器扩展和完整 FFmpeg。
+2. 升级前先暂停任务，在系统托盘退出旧版。将 ZIP **完整解压到新目录**，保留 `app` 和 `runtime` 文件夹，双击 `WZDownloader.exe`。设置、下载记录和未完成任务会沿用。
+3. 如有快捷方式，请更新启动路径。使用浏览器扩展时，请重新加载扩展并刷新网页。开机静默启动和浏览器自动接管默认关闭。
 
-文件名以 `WZ-v3.0.0-` 开头的是更新组件，正常安装只需完整包。
+<details>
+<summary>校验 Windows 完整包</summary>
 
-## v3.0.0 更新亮点
+在下载目录打开 PowerShell，运行 `Get-FileHash .\WZDownloader_v3.0.1_Windows_x64.zip -Algorithm SHA256`，结果应与下方一致。
+
+```text
+90e4bc59f1a91980626f60c84c8e368c7514ca3fa0f8fbf76275c78092c51143
+```
+
+</details>
+
+## v3.0.1 更新方式
+
+| 更新内容 | 怎么更新 |
+| --- | --- |
+| Windows 软件 | 打开「关于 → 检查更新」，点「下载完整包」加入任务列表。以后每次升级都下载完整 ZIP，下载完成后手动解压运行。 |
+| yt-dlp 解析内核 | 在「设置 → 软件与内核更新」中单独检查或更新。自动匹配 EJS，无需重新下载软件。 |
+| FFmpeg、aria2、QuickJS-NG | 随完整包一起更新。已移除「管理工具」入口，可在「关于 → 一键自检」查看版本。 |
+
+软件和解析内核的启动检查可分别开关，发现新版后由你决定是否下载。
+
+## 常用操作
 
 | 你想做什么 | 在哪里操作 |
 | --- | --- |
@@ -38,19 +55,18 @@ Windows 多媒体与文件下载器，支持 4K 视频、播放列表、直链�
 | 找回失败和暂停的任务 | 新任务排在顶部。「只重试失败项」保留手动暂停的任务。重启后可继续未完成的任务。 |
 | 保护已有文件 | 提交前提醒重复任务，遇到同名文件自动编号。下载记录支持补下字幕、保存封面和定位转码前的原片。 |
 | 诊断下载问题 | 打开「关于 → 一键自检」检查本地组件。可复制诊断摘要，里面仅含版本和状态。 |
-| 单独更新下载工具 | 「设置 → 软件与内核更新 → 管理工具」分别检查 aria2、QuickJS-NG 和完整 FFmpeg，可恢复随包版。yt-dlp 和 EJS 仍支持配套更新。 |
 
 ### 体积与架构
 
-- Windows ZIP 从 **200.92 MiB 降至 126.55 MiB**，缩小约 **37%**。内核启动时解压的临时文件从 231.23 MiB 降至 27.84 MiB。FFmpeg 9.0.2 与原包逐字节一致。
-- Java 21 只保留桌面所需模块，按需打包扩展图标。YouTube 解析自带 QuickJS-NG，也可优先使用已安装的 Node.js 22+。
-- 下载内核拆分为解析、调度、传输、记录和更新模块。后续版本提供清单时，「关于 → 检查更新」可预览下载量。确认后只下载变化的组件，复用其余文件，在旧目录旁生成新版。
+- Windows 完整包从最初的 **200.92 MiB 降至 126.48 MiB**，缩小约 **37%**。保留完整 FFmpeg 9.0.2，内核启动时无需反复解压。
+- Java 21 只打包桌面所需模块和用到的扩展图标。YouTube 解析自带 QuickJS-NG，也可使用已安装的 Node.js 22+。
+- 下载内核分为解析、调度、传输、记录与更新模块。桌面软件更新只检查正式发布的 Windows 完整包。
 
-[查看测试结果](docs/QA_v3.0.0.md) · [了解打包与组件更新](docs/ARCHITECTURE_v3.0.0.md)
+[查看本版测试结果](docs/QA_v3.0.1.md) · [了解安装与升级](docs/RELEASE_NOTES_v3.0.1.md)
 
 ## 界面截图
 
-以下截图和演示视频使用 v3.0.0 的实际界面组件与示例数据。任务、进度和速度仅用于展示。点击图片可查看大图。
+以下截图和演示视频使用 v3.0.1 的实际界面组件与示例数据。任务、进度和速度仅用于展示。点击图片可查看大图。
 
 | 选择 4K 画质和保存位置 | 实时查看下载、合并与排队 |
 | --- | --- |
@@ -59,8 +75,8 @@ Windows 多媒体与文件下载器，支持 4K 视频、播放列表、直链�
 | [![失败项重试](docs/assets/v3-tasks.png)](docs/assets/v3-tasks.png) | [![下载历史](docs/assets/v3-history.png)](docs/assets/v3-history.png) |
 | **管理下载路径和并发数** | **安装浏览器扩展** |
 | [![文件管理和下载队列](docs/assets/v3-path.png)](docs/assets/v3-path.png) | [![浏览器插件](docs/assets/04-extension.png)](docs/assets/04-extension.png) |
-| **切换主题和启动检查** | **查看独立工具与随包版本** |
-| [![外观和更新设置](docs/assets/03-settings-themes.png)](docs/assets/03-settings-themes.png) | [![管理独立工具](docs/assets/v3-tools.png)](docs/assets/v3-tools.png) |
+| **切换主题和启动检查** | **一键自检与诊断摘要** |
+| [![外观和更新设置](docs/assets/03-settings-themes.png)](docs/assets/03-settings-themes.png) | [![检查本地运行环境](docs/assets/v3-tools.png)](docs/assets/v3-tools.png) |
 
 ## 支持的下载方式
 
@@ -73,9 +89,9 @@ Windows 多媒体与文件下载器，支持 4K 视频、播放列表、直链�
 
 ## 浏览器扩展
 
-完整版内置 WZ 下载器 Pro v3.0.0。进入「浏览器插件 → 打开插件目录」，在 Edge 或 Chrome 的扩展管理页开启开发人员模式，选择「加载解压缩的扩展」，再选择插件目录。若使用独立 ZIP，请先完整解压。
+完整版内置 WZ 下载器 Pro v3.0.1。进入「浏览器插件 → 打开插件目录」，在 Edge 或 Chrome 的扩展管理页开启开发人员模式，选择「加载解压缩的扩展」，再选择插件目录。若使用独立 ZIP，请先完整解压。
 
-[单独下载扩展](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/WZDownloader_Pro_v3.0.0.zip) · [油猴脚本](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.0/wzdownloader.user.js)
+[单独下载扩展](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.1/WZDownloader_Pro_v3.0.1.zip) · [油猴脚本](https://github.com/W1zard-7/WZDownloader/releases/download/v3.0.1/wzdownloader.user.js)
 
 <details>
 <summary>查看 2.1 系列迭代记录</summary>
@@ -144,9 +160,8 @@ WZDownloader/
 │   ├── resolver.py           # 媒体解析和站点适配
 │   ├── queue.py              # 排队、并发、批量任务
 │   ├── worker.py             # 下载执行、文件发布和历史保存
-│   ├── release_update.py     # 版本检查与分组件下载
-│   ├── tool_store.py         # 工具更新、校验和恢复
-│   └── offline_update.py     # 本地增量升级入口
+│   └── release_update.py     # 正式版检查与 Windows 完整包选择
+├── core_update.py           # yt-dlp 与配套 EJS 的独立更新
 ├── transfer_files.py        # 任务临时目录、断点校验、同名保护和成品保存
 ├── transfer_plan.py         # 重复匹配、批量预设和磁盘容量估算
 ├── transfer_handoff.py      # 处理浏览器接管的试传和确认
@@ -187,14 +202,14 @@ python -m venv .venv
 
 # 2. 打包 Python 内核与桌面端。修改 Python 后需重新构建以替换旧内核
 .\打包构建_build.bat
-# dist 目录含完整包、独立扩展、组件目录和校验文件
+# dist 目录含Windows 完整包、独立扩展和本地校验文件
 ```
 
 ---
 
 ## 回归检查
 
-构建前可依次运行内核、浏览器扩展与离屏桌面检查。完成构建后可用临时配置验证打包内核。命令、测试样本和验证范围见 [v3.0.0 验收记录](docs/QA_v3.0.0.md#本机复查)。
+构建前可依次运行内核、浏览器扩展与离屏桌面检查。完成构建后可用临时配置验证打包内核。命令、测试样本和验证范围见 [v3.0.1 验收记录](docs/QA_v3.0.1.md#本机复查)。
 
 ## YouTube 下载排查
 

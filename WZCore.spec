@@ -64,7 +64,7 @@ exe = EXE(
     icon=['app.ico'],
 )
 
-# Independently replaceable components, including the complete original FFmpeg.
+# Keep all three bundled tools next to the core to avoid extraction on every launch.
 for dest in (Path(DISTPATH), Path(SPECPATH) / 'compose-resources' / 'common'):
     for src, relative in ((ffmpeg, 'media/ffmpeg.exe'), (qjs, 'bin/quickjs/qjs.exe'),
                           (Path(SPECPATH) / 'bin/aria2c.exe', 'bin/aria2c.exe')):
